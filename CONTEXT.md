@@ -16,6 +16,7 @@ live GitHub issue backlog.
 
 - **Player**: A person with a Galaxify account who completes Dailies, maintains a Ship, and launches Expeditions.
 - **Daily**: A recurring task a Player schedules and either completes or misses; its outcome changes the Player's Ship resources or hull condition.
+- **Current Dailies**: A Player's active recurring **Dailies** for a selected date, including pending and completed occurrences. Daily History records past outcomes, even after a recurrence is deleted.
 - **Ship**: The Player's persistent game asset, defined by its hull condition and material inventory.
 - **Expedition**: A venture a Player launches by investing Ship materials, then tracks until it resolves as a success or failure.
 - **Dead Letter Exchange (DLX)**: A global fanout exchange (`galaxify.dlx`) and queue (`galaxify.dead_letters`) that collects messages that permanently failed processing in any service — immediately on non-retryable contract or domain rejections, or after exhausting bounded delayed retries for transient failures.

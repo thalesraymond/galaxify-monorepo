@@ -213,6 +213,28 @@ describe('Dashboard page', () => {
     expect(screen.getByText('Hydrate the coolant loop')).toBeInTheDocument()
   })
 
+  it('keeps the Daily and its confirmation dialog when deletion fails', async () => {
+    await renderDashboard('established-player', () => {
+      server.server.use(
+        http.delete('/api/daily/dailies/:id', () =>
+          HttpResponse.json(
+            { error: { code: 'INTERNAL_ERROR', message: 'Delete failed. Try again.' } },
+            { status: 500 },
+          ),
+        ),
+      )
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Calibrate sensors' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete "Calibrate sensors"?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete Daily' }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Delete failed. Try again.')
+    expect(dialog).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Calibrate sensors' })).toBeInTheDocument()
+    expect(screen.getByText('1/3 done')).toBeInTheDocument()
+  })
+
   it('shows an empty state with Create Daily when there are no Dailies', async () => {
     await renderDashboard('established-player', () => {
       server.server.use(
