@@ -3,16 +3,15 @@ import { describe, expect, it, vi } from 'vitest'
 import { ApiTransport } from '@/api/transport'
 
 import {
-  currentExpeditionQueryKey,
   expeditionDetailQueryKeyFor,
   expeditionHistoryPageQueryKey,
   expeditionQuoteQueryKeyFor,
-  getCurrentExpedition,
   getExpeditionById,
   getExpeditionQuote,
   launchExpedition,
   listExpeditions,
 } from './expeditionApi'
+import { currentExpeditionQueryKey, getCurrentExpedition } from './useCurrentExpedition'
 
 const EXPEDITION = {
   id: '00000002-0000-4000-8000-000000000001',
