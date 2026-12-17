@@ -92,3 +92,47 @@ and explicit shared-outbox publication during maintenance. Normal Ship
 writers remain paused until Expedition baseline application is verified.
 The one-off maintenance command is included in #324; the general scheduled
 relay and funding serialization remain separate work.
+
+## Approved follow-up: Ship progression, upgrades, and budgeted repair (#330)
+
+**Status: approved contract, not implemented.** The Phase 1 behavior above
+remains the delivered baseline until #342 and #343 land.
+
+[ADR-0023](../adr/0023-ship-progression-and-zero-hull-recovery.md) defines the
+approved progression, budgeted repair, and zero-hull recovery contract:
+
+- **Ship level & migration:** `ships.level` is constrained to `level ∈ [1..5]`
+  (`CHECK (level BETWEEN 1 AND 5)`). Existing level-1 Ships require no
+  retroactive materials or level adjustments.
+- **`POST /ships/upgrade` (#343):**
+  - Increases `level` strictly by `+1` via direct material spending (no XP).
+  - Cost curve: `upgrade_cost(current_level) = 50 * 2^(current_level - 1)` for
+    `level ∈ [1..4]` (`50`, `100`, `200`, `400` materials; `750` total to L5).
+  - Rejects `level == 5` with `422 SHIP_MAX_LEVEL` and insufficient balance
+    with `422 SHIP_INSUFFICIENT_MATERIALS`.
+  - Allowed at `hull_health == 0`.
+  - Atomically deducts materials, increments `level`, increments
+    `ships.revision` (per ADR-0015), and stages `ship.status_updated` in the
+    transactional outbox.
+- **Budgeted `POST /ships/repair` (#342):**
+  - Retains `[3..8]` (`5 + rng(-2, +3)`) randomized hull restoration per
+    material.
+  - Accepts either an empty body (`effective_budget = min(100 - hull_health,
+    materials_balance)`) or JSON `{ "materials_budget": N }` (`N >= 1` → else
+    `422 VALIDATION_FAILED` with `field_errors.materials_budget`;
+    `N <= materials_balance` → else `422 SHIP_INSUFFICIENT_MATERIALS`).
+  - Existing guards remain: `hull_health == 100` → `422 SHIP_HULL_FULL`;
+    `materials_balance == 0` → `422 SHIP_INSUFFICIENT_MATERIALS`.
+  - Rolls one material at a time up to `effective_budget`, clamping `hull` to
+    `min(100, hull + roll)` and incrementing `materials_spent`. Stops
+    immediately when `hull == 100`; unspent materials in the budget are not
+    deducted, and no partial material refund is given on the final roll.
+- **Zero-hull recovery:** `daily.completed` awards materials unconditionally at
+  `hull_health == 0`, `ApplyDamage` floors at `0`, and `POST /ships/repair` and
+  `POST /ships/upgrade` work normally from `0`. Consistent with #323,
+  `ship-service` adds no new funding rejection reason for zero hull.
+- **Event payload alignment (#323 & #324):** Include `level` (`int32`) in
+  `ship.status_updated` (extending `version: 2` if #324 is not yet shipped, or
+  `version: 3` if shipped after #324) and in `expedition.funding_confirmed`.
+- **Non-goals:** No equipment slots/modules, no multiple Ships per Player, no
+  XP/Player levels, no new currencies, and no free zero-hull bailout grants.
