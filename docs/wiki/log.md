@@ -211,3 +211,19 @@ two-minute commit-to-broker-ack objective applies only under healthy,
 within-capacity conditions. The HTTP-triggered drain (ADR-0004) remains the
 delivered baseline until implementation ticket #334 ships; recovery evidence
 is #347, DLQ/replay #336, metrics #338.
+
+## [2026-12-17] specify | Approved (not implemented) cooperative Fleet goals and membership (#333)
+
+[ADR-0024](../adr/0024-cooperative-fleet-goals-and-membership.md) records the
+approved cooperative Fleet MVP contract for `#333` (part of `#321`):
+hosted in `apps/expedition-service` (`internal/fleet`) and
+`workers/expedition-worker`, with 1–5 member invite-only Fleets (single-use
+7-day invite codes, uniform `404 FLEET_INVITATION_INVALID`), automatic
+longest-tenure ownership transfer, `user.deleted` cleanup, `UNIQUE (user_id)`
+one-Fleet eligibility, `daily.completed` attribution by `env.OccurredAt` with
+departure preservation, fixed 7-day goal windows (`target_progress = 15`,
+`reward_materials = 25`), private non-extending Safe Orbit (`#329`)
+interaction, non-punitive `FAILED` expiry, and `ship-service`
+`fleet_reward_ledger` + `deleted_users` tombstone idempotency. Chat, trading,
+pooled spending, rankings, and public discovery are excluded. Downstream
+implementation is tracked in `#346`, `#354`, and `#357`.
