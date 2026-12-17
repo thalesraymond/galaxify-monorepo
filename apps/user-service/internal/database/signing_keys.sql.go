@@ -7,46 +7,269 @@ package database
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const getLatestSigningKey = `-- name: GetLatestSigningKey :one
-SELECT kid, private_key, public_key, created_at FROM jwt_keys
-ORDER BY created_at DESC
-LIMIT 1
+const demoteActiveKeyToVerifyOnly = `-- name: DemoteActiveKeyToVerifyOnly :one
+UPDATE jwt_keys
+SET status = 'VERIFY_ONLY',
+    private_key = NULL,
+    verify_until = $1,
+    updated_at = now()
+WHERE status = 'ACTIVE'
+RETURNING kid, private_key, public_key, created_at, status, verify_until, updated_at
 `
 
-func (q *Queries) GetLatestSigningKey(ctx context.Context) (JwtKey, error) {
-	row := q.db.QueryRow(ctx, getLatestSigningKey)
+func (q *Queries) DemoteActiveKeyToVerifyOnly(ctx context.Context, verifyUntil pgtype.Timestamptz) (JwtKey, error) {
+	row := q.db.QueryRow(ctx, demoteActiveKeyToVerifyOnly, verifyUntil)
 	var i JwtKey
 	err := row.Scan(
 		&i.Kid,
 		&i.PrivateKey,
 		&i.PublicKey,
 		&i.CreatedAt,
+		&i.Status,
+		&i.VerifyUntil,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
-const insertSigningKey = `-- name: InsertSigningKey :one
-INSERT INTO jwt_keys (kid, private_key, public_key)
-VALUES ($1, $2, $3)
-RETURNING kid, private_key, public_key, created_at
+const getActiveSigningKey = `-- name: GetActiveSigningKey :one
+SELECT kid, private_key, public_key, created_at, status, verify_until, updated_at
+FROM jwt_keys
+WHERE status = 'ACTIVE'
+LIMIT 1
 `
 
-type InsertSigningKeyParams struct {
+func (q *Queries) GetActiveSigningKey(ctx context.Context) (JwtKey, error) {
+	row := q.db.QueryRow(ctx, getActiveSigningKey)
+	var i JwtKey
+	err := row.Scan(
+		&i.Kid,
+		&i.PrivateKey,
+		&i.PublicKey,
+		&i.CreatedAt,
+		&i.Status,
+		&i.VerifyUntil,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getActiveSigningKeyForUpdate = `-- name: GetActiveSigningKeyForUpdate :one
+SELECT kid, private_key, public_key, created_at, status, verify_until, updated_at
+FROM jwt_keys
+WHERE status = 'ACTIVE'
+LIMIT 1
+FOR UPDATE
+`
+
+func (q *Queries) GetActiveSigningKeyForUpdate(ctx context.Context) (JwtKey, error) {
+	row := q.db.QueryRow(ctx, getActiveSigningKeyForUpdate)
+	var i JwtKey
+	err := row.Scan(
+		&i.Kid,
+		&i.PrivateKey,
+		&i.PublicKey,
+		&i.CreatedAt,
+		&i.Status,
+		&i.VerifyUntil,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getSigningKeyByKidForUpdate = `-- name: GetSigningKeyByKidForUpdate :one
+SELECT kid, private_key, public_key, created_at, status, verify_until, updated_at
+FROM jwt_keys
+WHERE kid = $1
+LIMIT 1
+FOR UPDATE
+`
+
+func (q *Queries) GetSigningKeyByKidForUpdate(ctx context.Context, kid string) (JwtKey, error) {
+	row := q.db.QueryRow(ctx, getSigningKeyByKidForUpdate, kid)
+	var i JwtKey
+	err := row.Scan(
+		&i.Kid,
+		&i.PrivateKey,
+		&i.PublicKey,
+		&i.CreatedAt,
+		&i.Status,
+		&i.VerifyUntil,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertActiveSigningKey = `-- name: InsertActiveSigningKey :one
+INSERT INTO jwt_keys (kid, private_key, public_key, status)
+VALUES ($1, $2, $3, 'ACTIVE')
+RETURNING kid, private_key, public_key, created_at, status, verify_until, updated_at
+`
+
+type InsertActiveSigningKeyParams struct {
 	Kid        string
 	PrivateKey []byte
 	PublicKey  []byte
 }
 
-func (q *Queries) InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) (JwtKey, error) {
-	row := q.db.QueryRow(ctx, insertSigningKey, arg.Kid, arg.PrivateKey, arg.PublicKey)
+func (q *Queries) InsertActiveSigningKey(ctx context.Context, arg InsertActiveSigningKeyParams) (JwtKey, error) {
+	row := q.db.QueryRow(ctx, insertActiveSigningKey, arg.Kid, arg.PrivateKey, arg.PublicKey)
 	var i JwtKey
 	err := row.Scan(
 		&i.Kid,
 		&i.PrivateKey,
 		&i.PublicKey,
 		&i.CreatedAt,
+		&i.Status,
+		&i.VerifyUntil,
+		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const insertActiveSigningKeyIfNone = `-- name: InsertActiveSigningKeyIfNone :one
+INSERT INTO jwt_keys (kid, private_key, public_key, status)
+VALUES ($1, $2, $3, 'ACTIVE')
+ON CONFLICT (status) WHERE status = 'ACTIVE' DO NOTHING
+RETURNING kid, private_key, public_key, created_at, status, verify_until, updated_at
+`
+
+type InsertActiveSigningKeyIfNoneParams struct {
+	Kid        string
+	PrivateKey []byte
+	PublicKey  []byte
+}
+
+func (q *Queries) InsertActiveSigningKeyIfNone(ctx context.Context, arg InsertActiveSigningKeyIfNoneParams) (JwtKey, error) {
+	row := q.db.QueryRow(ctx, insertActiveSigningKeyIfNone, arg.Kid, arg.PrivateKey, arg.PublicKey)
+	var i JwtKey
+	err := row.Scan(
+		&i.Kid,
+		&i.PrivateKey,
+		&i.PublicKey,
+		&i.CreatedAt,
+		&i.Status,
+		&i.VerifyUntil,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const listPublishableKeys = `-- name: ListPublishableKeys :many
+SELECT kid, private_key, public_key, created_at, status, verify_until, updated_at
+FROM jwt_keys
+WHERE status = 'ACTIVE'
+   OR (status = 'VERIFY_ONLY' AND verify_until > now())
+ORDER BY created_at DESC, kid DESC
+`
+
+func (q *Queries) ListPublishableKeys(ctx context.Context) ([]JwtKey, error) {
+	rows, err := q.db.Query(ctx, listPublishableKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []JwtKey
+	for rows.Next() {
+		var i JwtKey
+		if err := rows.Scan(
+			&i.Kid,
+			&i.PrivateKey,
+			&i.PublicKey,
+			&i.CreatedAt,
+			&i.Status,
+			&i.VerifyUntil,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSigningKeyStatuses = `-- name: ListSigningKeyStatuses :many
+SELECT kid, status, verify_until, created_at, updated_at
+FROM jwt_keys
+ORDER BY created_at DESC, kid DESC
+`
+
+type ListSigningKeyStatusesRow struct {
+	Kid         string
+	Status      string
+	VerifyUntil pgtype.Timestamptz
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+}
+
+func (q *Queries) ListSigningKeyStatuses(ctx context.Context) ([]ListSigningKeyStatusesRow, error) {
+	rows, err := q.db.Query(ctx, listSigningKeyStatuses)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSigningKeyStatusesRow
+	for rows.Next() {
+		var i ListSigningKeyStatusesRow
+		if err := rows.Scan(
+			&i.Kid,
+			&i.Status,
+			&i.VerifyUntil,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const revokeKeyByKid = `-- name: RevokeKeyByKid :one
+UPDATE jwt_keys
+SET status = 'REVOKED',
+    private_key = NULL,
+    verify_until = NULL,
+    updated_at = now()
+WHERE kid = $1
+RETURNING kid, private_key, public_key, created_at, status, verify_until, updated_at
+`
+
+func (q *Queries) RevokeKeyByKid(ctx context.Context, kid string) (JwtKey, error) {
+	row := q.db.QueryRow(ctx, revokeKeyByKid, kid)
+	var i JwtKey
+	err := row.Scan(
+		&i.Kid,
+		&i.PrivateKey,
+		&i.PublicKey,
+		&i.CreatedAt,
+		&i.Status,
+		&i.VerifyUntil,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const sweepExpiredVerifyOnlyKeys = `-- name: SweepExpiredVerifyOnlyKeys :exec
+UPDATE jwt_keys
+SET status = 'RETIRED',
+    private_key = NULL,
+    updated_at = now()
+WHERE status = 'VERIFY_ONLY'
+  AND verify_until <= now()
+`
+
+func (q *Queries) SweepExpiredVerifyOnlyKeys(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, sweepExpiredVerifyOnlyKeys)
+	return err
 }

@@ -229,3 +229,31 @@ func TestLoadPrivatePublicKeyPair(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadPublicKey(t *testing.T) {
+	t.Parallel()
+
+	privatePEM, publicPEM, err := GeneratePrivatePublicKeyPair()
+	if err != nil {
+		t.Fatalf("GeneratePrivatePublicKeyPair() error = %v", err)
+	}
+	_, wantPub, err := LoadPrivatePublicKeyPair(privatePEM)
+	if err != nil {
+		t.Fatalf("LoadPrivatePublicKeyPair() error = %v", err)
+	}
+
+	gotPub, err := LoadPublicKey(publicPEM)
+	if err != nil {
+		t.Fatalf("LoadPublicKey() error = %v", err)
+	}
+	if !gotPub.Equal(wantPub) {
+		t.Error("loaded public key does not match private key's public key")
+	}
+
+	if _, err := LoadPublicKey([]byte("invalid")); err == nil {
+		t.Error("expected error for invalid PEM")
+	}
+	if _, err := LoadPublicKey(privatePEM); err == nil {
+		t.Error("expected error for wrong PEM type")
+	}
+}

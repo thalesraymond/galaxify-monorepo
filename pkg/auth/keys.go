@@ -57,3 +57,23 @@ func LoadPrivatePublicKeyPair(privatePEM []byte) (priv ed25519.PrivateKey, pub e
 
 	return priv, pub, nil
 }
+
+// LoadPublicKey parses a PKIX PEM-encoded Ed25519 public key.
+func LoadPublicKey(publicPEM []byte) (ed25519.PublicKey, error) {
+	block, _ := pem.Decode(publicPEM)
+	if block == nil || block.Type != "PUBLIC KEY" {
+		return nil, fmt.Errorf("failed to decode PEM block containing public key")
+	}
+
+	pubKey, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse Ed25519 public key: %w", err)
+	}
+
+	pub, ok := pubKey.(ed25519.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("not an Ed25519 public key")
+	}
+
+	return pub, nil
+}

@@ -164,7 +164,7 @@ func (h *SessionHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, err := auth.IssueAccessToken(h.tokenIssuer.privateKey, h.tokenIssuer.kid, rotation.UserID.String(), rotation.Email)
+	accessToken, err := h.tokenIssuer.IssueAccessToken(rotation.UserID.String(), rotation.Email)
 	if err != nil {
 		sharedhttp.WriteInternal(w, r, err, h.logger)
 		return

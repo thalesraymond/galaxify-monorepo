@@ -403,3 +403,132 @@ func TestSimpleJWKSCache_ConcurrentAccess(t *testing.T) {
 		<-done
 	}
 }
+
+func TestSimpleJWKSCache_MaxCacheTTL(t *testing.T) {
+	t.Parallel()
+
+	t.Run("defaults to 5m and refreshes lazily when expired", func(t *testing.T) {
+		t.Parallel()
+
+		jwk1, _, _ := generateTestJWK(t, "key-1")
+		jwk2, _, _ := generateTestJWK(t, "key-2")
+
+		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+		fetchCount := 0
+		keysToReturn := []JWK{jwk1}
+
+		cache := NewSimpleJWKSCache("http://example.com/jwks")
+		if cache.maxCacheTTL != 5*time.Minute {
+			t.Fatalf("default maxCacheTTL = %v, want 5m", cache.maxCacheTTL)
+		}
+		cache.SetMaxCacheTTL(5 * time.Minute)
+		cache.nowFn = func() time.Time { return now }
+		cache.fetchFn = func(ctx context.Context, url string) ([]JWK, error) {
+			fetchCount++
+			return keysToReturn, nil
+		}
+
+		// Initial populate.
+		if _, err := cache.GetKey(context.Background(), "key-1"); err != nil {
+			t.Fatalf("initial GetKey failed: %v", err)
+		}
+		if fetchCount != 1 {
+			t.Fatalf("fetchCount = %d, want 1", fetchCount)
+		}
+
+		// Before TTL expires (4m59s), no refresh occurs.
+		now = now.Add(4*time.Minute + 59*time.Second)
+		if _, err := cache.GetKey(context.Background(), "key-1"); err != nil {
+			t.Fatalf("cached GetKey failed: %v", err)
+		}
+		if fetchCount != 1 {
+			t.Fatalf("fetchCount = %d, want 1 before TTL expiry", fetchCount)
+		}
+
+		// At TTL expiry (5m), key-1 is removed from JWKS (retired/revoked) and key-2 is active.
+		now = now.Add(1 * time.Second)
+		keysToReturn = []JWK{jwk2}
+
+		if _, err := cache.GetKey(context.Background(), "key-1"); !errors.Is(err, ErrUnknownKeyID) {
+			t.Fatalf("expected ErrUnknownKeyID for retired key after TTL refresh, got %v", err)
+		}
+		if fetchCount != 2 {
+			t.Fatalf("fetchCount = %d, want 2 after TTL expiry", fetchCount)
+		}
+		if _, err := cache.GetKey(context.Background(), "key-2"); err != nil {
+			t.Fatalf("expected key-2 after TTL refresh: %v", err)
+		}
+	})
+
+	t.Run("serves stale known keys on TTL refresh failure with cooldown while failing unknown kids", func(t *testing.T) {
+		t.Parallel()
+
+		jwk1, _, pub1 := generateTestJWK(t, "key-1")
+		jwk2, _, _ := generateTestJWK(t, "key-2")
+
+		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+		fetchCount := 0
+		var fetchErr error
+		keysToReturn := []JWK{jwk1}
+
+		cache := NewSimpleJWKSCache("http://example.com/jwks")
+		cache.SetMaxCacheTTL(5 * time.Minute)
+		cache.SetMinRefreshInterval(10 * time.Second)
+		cache.nowFn = func() time.Time { return now }
+		cache.fetchFn = func(ctx context.Context, url string) ([]JWK, error) {
+			fetchCount++
+			if fetchErr != nil {
+				return nil, fetchErr
+			}
+			return keysToReturn, nil
+		}
+
+		if _, err := cache.GetKey(context.Background(), "key-1"); err != nil {
+			t.Fatalf("initial GetKey failed: %v", err)
+		}
+
+		// Expire TTL while JWKS endpoint is down.
+		now = now.Add(5 * time.Minute)
+		fetchErr = errors.New("connection refused")
+
+		gotKey, err := cache.GetKey(context.Background(), "key-1")
+		if err != nil {
+			t.Fatalf("expected stale fallback for known key-1, got error: %v", err)
+		}
+		if !gotKey.(ed25519.PublicKey).Equal(pub1) {
+			t.Error("stale key-1 does not match original public key")
+		}
+		if fetchCount != 2 {
+			t.Fatalf("fetchCount = %d, want 2", fetchCount)
+		}
+
+		// Within 10s cooldown: known key-1 is served without hammering fetchFn.
+		now = now.Add(5 * time.Second)
+		if _, err := cache.GetKey(context.Background(), "key-1"); err != nil {
+			t.Fatalf("expected stale fallback during cooldown, got: %v", err)
+		}
+		if fetchCount != 2 {
+			t.Fatalf("fetchCount = %d, want 2 (cooldown should prevent retry)", fetchCount)
+		}
+
+		// Unknown kid during outage/cooldown must NOT return ErrUnknownKeyID (must surface fetch error).
+		if _, err := cache.GetKey(context.Background(), "unknown-kid"); err == nil || errors.Is(err, ErrUnknownKeyID) {
+			t.Fatalf("expected fetch failure for unknown-kid during outage, got %v", err)
+		}
+
+		// After cooldown elapses and JWKS recovers with key-2 only, key-1 is dropped and key-2 is served.
+		now = now.Add(6 * time.Second)
+		fetchErr = nil
+		keysToReturn = []JWK{jwk2}
+
+		if _, err := cache.GetKey(context.Background(), "key-1"); !errors.Is(err, ErrUnknownKeyID) {
+			t.Fatalf("expected ErrUnknownKeyID for removed key-1 after recovery, got %v", err)
+		}
+		if fetchCount != 3 {
+			t.Fatalf("fetchCount = %d, want 3 after recovery", fetchCount)
+		}
+		if _, err := cache.GetKey(context.Background(), "key-2"); err != nil {
+			t.Fatalf("expected key-2 after recovery, got %v", err)
+		}
+	})
+}

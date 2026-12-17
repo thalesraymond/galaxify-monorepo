@@ -15,19 +15,27 @@ type Querier interface {
 	DeleteOldProcessedEvents(ctx context.Context) (int64, error)
 	DeleteRefreshTokensByFamilyID(ctx context.Context, familyID pgtype.UUID) error
 	DeleteUserByID(ctx context.Context, id pgtype.UUID) error
-	GetLatestSigningKey(ctx context.Context) (JwtKey, error)
+	DemoteActiveKeyToVerifyOnly(ctx context.Context, verifyUntil pgtype.Timestamptz) (JwtKey, error)
+	GetActiveSigningKey(ctx context.Context) (JwtKey, error)
+	GetActiveSigningKeyForUpdate(ctx context.Context) (JwtKey, error)
 	GetRefreshTokenByToken(ctx context.Context, token string) (RefreshToken, error)
 	GetRefreshTokenByTokenForUpdate(ctx context.Context, token string) (RefreshToken, error)
+	GetSigningKeyByKidForUpdate(ctx context.Context, kid string) (JwtKey, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
+	InsertActiveSigningKey(ctx context.Context, arg InsertActiveSigningKeyParams) (JwtKey, error)
+	InsertActiveSigningKeyIfNone(ctx context.Context, arg InsertActiveSigningKeyIfNoneParams) (JwtKey, error)
 	InsertOutbox(ctx context.Context, arg InsertOutboxParams) error
 	InsertProcessedEvent(ctx context.Context, eventID pgtype.UUID) (int64, error)
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) (RefreshToken, error)
-	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) (JwtKey, error)
 	InsertUser(ctx context.Context, arg InsertUserParams) (User, error)
 	ListPendingOutbox(ctx context.Context, limit int32) ([]Outbox, error)
+	ListPublishableKeys(ctx context.Context) ([]JwtKey, error)
+	ListSigningKeyStatuses(ctx context.Context) ([]ListSigningKeyStatusesRow, error)
 	MarkOutboxPublished(ctx context.Context, id int64) error
 	MarkRefreshTokenUsed(ctx context.Context, id int64) error
+	RevokeKeyByKid(ctx context.Context, kid string) (JwtKey, error)
+	SweepExpiredVerifyOnlyKeys(ctx context.Context) error
 	UpdateUserUsername(ctx context.Context, arg UpdateUserUsernameParams) (User, error)
 }
 

@@ -59,7 +59,7 @@ func newTestSessionHandler(t *testing.T, store sessionStore, manager usersession
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	tokenIssuer := NewTokenIssuer(priv, "test-key", refreshStore)
+	tokenIssuer := NewTokenIssuer(StaticSigningKey(priv, "test-key"), refreshStore)
 	return NewSessionHandler(store, manager, tokenIssuer, logger)
 }
 
@@ -252,7 +252,11 @@ func TestLoginAccessTokenIsValid(t *testing.T) {
 	var resp loginResponse
 	decodeBody(t, rec, &resp)
 
-	claims, err := auth.VerifyAccessToken(handler.tokenIssuer.privateKey.Public(), resp.AccessToken)
+	priv, _, err := handler.tokenIssuer.keys.SigningKey()
+	if err != nil {
+		t.Fatalf("signing key: %v", err)
+	}
+	claims, err := auth.VerifyAccessToken(priv.Public(), resp.AccessToken)
 	if err != nil {
 		t.Fatalf("verify access token: %v", err)
 	}
@@ -422,7 +426,11 @@ func TestRefreshAccessTokenIsValid(t *testing.T) {
 	var resp refreshResponse
 	decodeBody(t, rec, &resp)
 
-	claims, err := auth.VerifyAccessToken(handler.tokenIssuer.privateKey.Public(), resp.AccessToken)
+	priv, _, err := handler.tokenIssuer.keys.SigningKey()
+	if err != nil {
+		t.Fatalf("signing key: %v", err)
+	}
+	claims, err := auth.VerifyAccessToken(priv.Public(), resp.AccessToken)
 	if err != nil {
 		t.Fatalf("verify access token: %v", err)
 	}

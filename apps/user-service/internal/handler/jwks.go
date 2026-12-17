@@ -9,19 +9,40 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
 )
 
-// JWKSHandler exposes the public signing key in JWKS format.
-type JWKSHandler struct {
-	privateKey ed25519.PrivateKey
-	kid        string
-	logger     *slog.Logger
+// JWKSProvider supplies all currently publishable public keys (ACTIVE and non-expired VERIFY_ONLY).
+type JWKSProvider interface {
+	JWKs() ([]auth.JWK, error)
 }
 
-// NewJWKSHandler creates a JWKSHandler.
-func NewJWKSHandler(privateKey ed25519.PrivateKey, kid string, logger *slog.Logger) *JWKSHandler {
+type staticJWKSProvider struct {
+	privateKey ed25519.PrivateKey
+	kid        string
+}
+
+func (s staticJWKSProvider) JWKs() ([]auth.JWK, error) {
+	jwk, err := auth.PublicKeyToJWK(s.privateKey.Public().(ed25519.PublicKey), s.kid)
+	if err != nil {
+		return nil, err
+	}
+	return []auth.JWK{jwk}, nil
+}
+
+// StaticJWKS returns a JWKSProvider fixed to a single keypair (for tests).
+func StaticJWKS(privateKey ed25519.PrivateKey, kid string) JWKSProvider {
+	return staticJWKSProvider{privateKey: privateKey, kid: kid}
+}
+
+// JWKSHandler exposes publishable public signing keys in JWKS format.
+type JWKSHandler struct {
+	provider JWKSProvider
+	logger   *slog.Logger
+}
+
+// NewJWKSHandler creates a JWKSHandler backed by provider.
+func NewJWKSHandler(provider JWKSProvider, logger *slog.Logger) *JWKSHandler {
 	return &JWKSHandler{
-		privateKey: privateKey,
-		kid:        kid,
-		logger:     logger,
+		provider: provider,
+		logger:   logger,
 	}
 }
 
@@ -30,20 +51,17 @@ func (h *JWKSHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/.well-known/jwks.json", h.GetJWKS)
 }
 
-// GetJWKS returns the active Ed25519 public key as a JWKS document.
-//
-// RFC 7517 §5 requires a JWKS document to be a JSON object with a "keys"
-// array. Serving a bare JWK object would cause JWKS consumers (e.g. daily-service's
-// SimpleJWKSCache) to decode the document into an empty keys slice — every
-// verification would fail with AUTH_UNKNOWN_KID.
+// GetJWKS returns all publishable Ed25519 public keys as a JWKS document with
+// Cache-Control: no-store so intermediaries do not cache retired or revoked keys.
 func (h *JWKSHandler) GetJWKS(w http.ResponseWriter, r *http.Request) {
-	jwk, err := auth.PublicKeyToJWK(h.privateKey.Public().(ed25519.PublicKey), h.kid)
+	jwks, err := h.provider.JWKs()
 	if err != nil {
 		sharedhttp.WriteInternal(w, r, err, h.logger)
 		return
 	}
 
+	w.Header().Set("Cache-Control", "no-store")
 	sharedhttp.WriteJSON(w, http.StatusOK, struct {
 		Keys []auth.JWK `json:"keys"`
-	}{Keys: []auth.JWK{jwk}})
+	}{Keys: jwks})
 }

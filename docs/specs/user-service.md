@@ -502,3 +502,41 @@ A token denylist, per-request account lookup, per-password-change signing-key ro
 - Verify an already issued access JWT retains its existing expiry and is rejected when expired; do not equate refresh revocation with immediate access-token invalidation.
 - Update OpenAPI and conformance tests when the endpoint is implemented; keep the Phase-1 username-only `PATCH /users/me` contract unchanged.
 - Password recovery, email verification/change, new password-policy rules, and frontend account-security screens are separate work. Frontend flows belong to #353.
+
+---
+
+## 10. Overlapping signing-key rotation contract (#327)
+
+**Status:** Implemented (#327). Source: issue #327 and [ADR-0020](../adr/0020-overlapping-signing-key-rotation.md).
+
+### Key lifecycle and schema evolution
+
+`jwt_keys` (migrations `005_signing_keys.sql` and `008_jwt_keys_rotation.sql`) tracks explicit lifecycle states (`ACTIVE`, `VERIFY_ONLY`, `RETIRED`, `REVOKED`), a nullable `private_key`, `verify_until`, and `updated_at`:
+
+- A partial unique index (`jwt_keys_single_active_idx`) enforces at most one `ACTIVE` row at a time; cold-start bootstrap uses `ON CONFLICT (status) WHERE status = 'ACTIVE' DO NOTHING` so concurrent replicas converge on a single `ACTIVE` key.
+- Whenever a key leaves `ACTIVE` (`VERIFY_ONLY`, `RETIRED`, or `REVOKED`), `private_key` is wiped (`NULL`) in the same transaction so demoted or retired keys can never sign again.
+- **Overlap window:** defaults to **30 minutes** (15-minute `AccessTokenLifetime` plus 15-minute margin for replica keyring reload lag and clock skew), configurable with a safe floor strictly greater than `AccessTokenLifetime`.
+- **Back-to-back rotations:** multiple non-expired `VERIFY_ONLY` keys may coexist in JWKS alongside the single `ACTIVE` key.
+- **Automatic time-bounded retirement:** JWKS and verification queries publish `status = 'ACTIVE' OR (status = 'VERIFY_ONLY' AND verify_until > now())` without relying on a cron. `rotate` and `revoke` also sweep expired `VERIFY_ONLY` rows to `RETIRED` in-place while retaining rows for audit history.
+- **Migration:** existing Phase-1 `jwt_keys` rows migrate with the newest row marked `ACTIVE` and older rows marked `RETIRED` (`private_key = NULL`).
+
+### Operator CLI and emergency revocation
+
+Key rotation is operated via transactional CLI subcommands (`user-service keys <rotate|revoke|status>`) running against `user_db` (no admin HTTP endpoint or in-process rotation timer):
+
+- `rotate` (optional `--overlap`, default `30m`, rejected if `<= AccessTokenLifetime`): atomically sweeps expired `VERIFY_ONLY` rows to `RETIRED`, demotes `ACTIVE` → `VERIFY_ONLY` (`verify_until = now + overlap`, `private_key = NULL`), and activates a fresh Ed25519 `ACTIVE` key.
+- `revoke` (`--kid <kid>` or `--active`): atomically transitions the target key to `REVOKED` (`private_key = NULL`, excluded from JWKS immediately); if revoking `ACTIVE`, generates and activates a replacement `ACTIVE` key in the same transaction.
+- `status`: read-only summary (`kid`, `status`, timestamps). Private keys and tokens never appear in CLI output or logs.
+- Emergency revocation does not wipe `refresh_tokens`; Players whose access tokens fail after verifiers refresh recover transparently via their refresh tokens.
+
+### Multi-replica signing, self-verification, and `/.well-known/jwks.json`
+
+- `GET /.well-known/jwks.json` serves all publishable keys (`ACTIVE` + non-expired `VERIFY_ONLY`) from `internal/keys.Keyring` and returns `Cache-Control: no-store`.
+- Running `user-service` replicas reload the keyring from `user_db` every **30 seconds** and refresh immediately (with a 10-second cooldown) on unknown-`kid` verification misses for `/users/me`, replacing `StaticJWKSCache` in `user-service` runtime wiring.
+- On transient `user_db` errors during reload, `user-service` falls back to its last-known-good in-memory keyring and logs the error.
+
+### Downstream JWKS cache freshness and outage behavior
+
+- `pkg/auth.SimpleJWKSCache` enforces a configurable **5-minute default max cache TTL**, lazily evaluated under `singleflight` on `GetKey`, while preserving the 10-second `minRefreshInterval` cooldown on unknown-`kid` misses.
+- If a TTL-triggered `FetchJWKS` fails during an outage, `SimpleJWKSCache` logs a warning, continues serving already-known cached keys (naturally bounded by the 15-minute access-token `exp`), and applies the 10-second cooldown before retrying; unknown `kid`s still return `AUTH_KEY_FETCH_FAILED`.
+- JWT `exp` validation remains strict (no added clock-skew leeway in `VerifyAccessTokenWithCache`).

@@ -9,10 +9,13 @@ import (
 )
 
 type JwtKey struct {
-	Kid        string
-	PrivateKey []byte
-	PublicKey  []byte
-	CreatedAt  pgtype.Timestamptz
+	Kid         string
+	PrivateKey  []byte
+	PublicKey   []byte
+	CreatedAt   pgtype.Timestamptz
+	Status      string
+	VerifyUntil pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
 }
 
 type Outbox struct {
