@@ -13,6 +13,9 @@ import (
 type Querier interface {
 	AddMaterials(ctx context.Context, arg AddMaterialsParams) (Ship, error)
 	ApplyDamage(ctx context.Context, arg ApplyDamageParams) (Ship, error)
+	BackfillShipRevisions(ctx context.Context, limit int32) ([]Ship, error)
+	CountPendingOutbox(ctx context.Context) (int64, error)
+	CountShipRevisionStats(ctx context.Context) (CountShipRevisionStatsRow, error)
 	CreateShip(ctx context.Context, arg CreateShipParams) error
 	CreateTestTable(ctx context.Context, name string) (TestTable, error)
 	DeductMaterials(ctx context.Context, arg DeductMaterialsParams) (Ship, error)
@@ -22,6 +25,7 @@ type Querier interface {
 	GetTestTable(ctx context.Context, id int64) (TestTable, error)
 	InsertOutbox(ctx context.Context, arg InsertOutboxParams) error
 	InsertProcessedEvent(ctx context.Context, eventID pgtype.UUID) (int64, error)
+	ListAllShips(ctx context.Context) ([]Ship, error)
 	ListPendingOutbox(ctx context.Context, limit int32) ([]Outbox, error)
 	ListTestTables(ctx context.Context) ([]TestTable, error)
 	MarkOutboxPublished(ctx context.Context, id int64) error
