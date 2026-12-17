@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import {
   assertPortsFree,
   formatLogLine,
+  outboxRelayTargets,
   parseSupervisorArgs,
   redactSecrets,
   waitForHttp,
@@ -58,4 +59,14 @@ test('waitForHttp times out with the last observed status', async () => {
     }),
     /last error: HTTP 503/,
   )
+})
+
+test('outboxRelayTargets defines four database-scoped relay targets', () => {
+  assert.equal(outboxRelayTargets.length, 4)
+  assert.deepEqual(
+    outboxRelayTargets.map((t) => t.serviceName),
+    ['user', 'daily', 'ship', 'expedition'],
+  )
+  const uniqueUrls = new Set(outboxRelayTargets.map((t) => t.databaseUrl))
+  assert.equal(uniqueUrls.size, 4)
 })
