@@ -167,3 +167,50 @@ trusted as baselines. Keep launches unavailable until authoritative Ship
 baselines match the projection during the approved cutover. Update the
 Expedition worker's mirrored schema with the service schema when implementing
 revision storage. This does not make cached funding authoritative.
+
+## Approved follow-up: Authoritative expedition funding state machine (#323)
+
+**Status: approved contract, not implemented.** The Phase 1 behavior above
+remains the delivered baseline until #348 (and #335) land.
+
+[ADR-0017](../adr/0017-expedition-funding-state-machine.md) defines the
+approved funding state machine, slot occupancy, and event contracts:
+
+- **Statuses and schema invariants:**
+  - `ExpeditionStatus` extends to `FUNDING_PENDING | FUNDING_REJECTED | IN_FLIGHT | RESOLVED | FAILED`.
+  - `resolve_at` becomes nullable (`TIMESTAMPTZ NULL`, OpenAPI `string | null`) with a database `CHECK` constraint enforcing `resolve_at IS NOT NULL` iff `status IN ('IN_FLIGHT', 'RESOLVED', 'FAILED')`.
+  - `success_chance` remains non-null: populated provisionally from `user_ship_state_cache` on `FUNDING_PENDING` (and retained on `FUNDING_REJECTED`), then recomputed and overwritten from `expedition.funding_confirmed`'s authoritative `hull_health` when transitioning `FUNDING_PENDING → IN_FLIGHT`. Zero-hull eligibility (`hull_health == 0` yielding `success_chance == 0`) remains governed by #330.
+- **Active-slot occupancy and 7-day cooldown:**
+  - Both `FUNDING_PENDING` and `IN_FLIGHT` occupy the Player's single active-Expedition slot: `expeditions_current_idx` is a unique index on `(user_id) WHERE status IN ('FUNDING_PENDING', 'IN_FLIGHT')`, and `get_current_by_user` queries `status IN ('FUNDING_PENDING', 'IN_FLIGHT')`.
+  - `get_last_resolve_at` filters `status IN ('RESOLVED', 'FAILED')`. Terminal `FUNDING_REJECTED` records never trigger `EXPEDITION_COOLDOWN`, allowing immediate retry.
+- **Travel clock and worker scope:**
+  - `resolve_at` is anchored at funding confirmation time (`confirmed_at + 7 days ± 12h jitter`), so outbox or broker latency never shortens travel time.
+  - `expedition-worker` continues polling only `status = 'IN_FLIGHT' AND resolve_at < now()`, and its mirrored schema must be kept in sync with `apps/expedition-service/sql/schema/`.
+- **HTTP API behavior:**
+  - `POST /expeditions/launch` validates against `user_ship_state_cache` for fast feedback, inserts the Expedition in `status: "FUNDING_PENDING"` (`resolve_at: null`, provisional `success_chance`), stages `expedition.funding_requested` (v1) in `outbox`, and returns `201 Created`. Concurrency/retry safety relies on `expeditions_current_idx` returning `409 EXPEDITION_ALREADY_ACTIVE` (no separate `Idempotency-Key` header).
+  - `GET /expeditions/current` returns the active record in `FUNDING_PENDING | IN_FLIGHT`, and `404 EXPEDITION_NOT_FOUND` once `FUNDING_REJECTED`, `RESOLVED`, or `FAILED`.
+  - `GET /expeditions` and `GET /expeditions/{id}` return records across all statuses, including `FUNDING_REJECTED`, so clients (#355) can observe terminal rejection.
+- **No cancellation or unilateral timeout; restart recovery:**
+  - `FUNDING_PENDING` has no Player-initiated cancellation and no unilateral Expedition-side timeout; it resolves strictly on `expedition.funding_confirmed` or `expedition.funding_rejected` via the outbox relay (ADR-0016) and consumer retries (#325).
+  - Outbox staging, durable queues, and `processed_events` preserve in-flight funding requests across restarts.
+- **Event publication and consumption:**
+  - Replaces `expedition.launched` at launch time with `expedition.funding_requested` (v1: `{ version, expedition_id, user_id, materials_invested }`).
+  - Consumes `expedition.funding_confirmed` (v1) and `expedition.funding_rejected` (v1) using `processed_events` (`event_id`) idempotency.
+- **Existing-row migration:**
+  - Existing `IN_FLIGHT`, `RESOLVED`, and `FAILED` rows already have non-null `resolve_at` and were funded under Phase 1; migration preserves them in place without re-requesting funding. Any queued legacy `expedition.launched` v1 messages are drained before cutover (or accepted by `ship-service` as a legacy alias during rollout).
+
+### Approved transition and failure matrix
+
+| Current `status` | Incoming event / action | Resulting `status` & behavior |
+|---|---|---|
+| *(none)* | `POST /expeditions/launch` (cache pre-check passes, no active slot, cooldown clear) | Insert `FUNDING_PENDING` (`resolve_at = NULL`, provisional `success_chance`), stage `expedition.funding_requested`, return `201 Created`. |
+| `FUNDING_PENDING` or `IN_FLIGHT` | `POST /expeditions/launch` | Reject `409 EXPEDITION_ALREADY_ACTIVE` (`expeditions_current_idx`). |
+| `FUNDING_PENDING` | `expedition.funding_confirmed` (matching `user_id`) | Transition to `IN_FLIGHT`, set `resolve_at = confirmed_at + 7d ± 12h`, recompute `success_chance` from event `hull_health`. |
+| `FUNDING_PENDING` | `expedition.funding_rejected` (matching `user_id`) | Transition to `FUNDING_REJECTED`, keep `resolve_at = NULL` and provisional `success_chance`; active slot freed, no cooldown. |
+| `IN_FLIGHT` | `expedition-worker` tick (`resolve_at < now()`) | Roll outcome and transition to `RESOLVED` or `FAILED`, set `resolved_at`, insert `expedition_results`, stage `expedition.completed`. |
+| `IN_FLIGHT` \| `RESOLVED` \| `FAILED` | `expedition.funding_confirmed` (matching `user_id`) | Idempotent no-op ack; commit `processed_events` without mutating `expeditions`. |
+| `FUNDING_REJECTED` | `expedition.funding_rejected` (matching `user_id`) | Idempotent no-op ack; commit `processed_events` without mutating `expeditions`. |
+| `FUNDING_REJECTED` | `expedition.funding_confirmed` | Non-retryable contract/state conflict → fail without mutating state, route to DLX (`galaxify.dlx`). |
+| `IN_FLIGHT` \| `RESOLVED` \| `FAILED` | `expedition.funding_rejected` | Non-retryable contract/state conflict → fail without mutating state, route to DLX (`galaxify.dlx`). |
+| *(unknown `expedition_id`)* or *(mismatched `user_id`)* | `expedition.funding_confirmed` or `expedition.funding_rejected` | Non-retryable contract/validation error → fail without mutating state, route to DLX (`galaxify.dlx`). |
+| `FUNDING_PENDING` \| `FUNDING_REJECTED` | `expedition-worker` tick | Ignored; worker queries only `status = 'IN_FLIGHT' AND resolve_at < now()`. |

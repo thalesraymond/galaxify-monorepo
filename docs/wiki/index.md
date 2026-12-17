@@ -28,6 +28,12 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
 
 ## Decisions
 
+- [Expedition funding state machine (ADR-0017)](../adr/0017-expedition-funding-state-machine.md) —
+  On 2026-12-17, #323 approved the authoritative single-step Expedition funding
+  protocol (`FUNDING_PENDING` → `IN_FLIGHT | FUNDING_REJECTED`), `expedition_id`
+  Ship funding ledger, nullable `resolve_at` anchored at confirmation,
+  authoritative `hull_health` recalculation, and three-event contract; approved
+  contract, not implemented (tracked in #335, #348, #355).
 - [Scheduled outbox relay (ADR-0016)](../adr/0016-scheduled-outbox-relay.md) —
   On 2026-11-16, #322 approved four per-database ACA scheduled Jobs draining
   each service outbox every minute through the shared drainer seam, with

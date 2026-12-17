@@ -211,3 +211,21 @@ two-minute commit-to-broker-ack objective applies only under healthy,
 within-capacity conditions. The HTTP-triggered drain (ADR-0004) remains the
 delivered baseline until implementation ticket #334 ships; recovery evidence
 is #347, DLQ/replay #336, metrics #338.
+
+## [2026-12-17] specify | Approved (not implemented) expedition funding state machine for #323
+
+[ADR-0017](../adr/0017-expedition-funding-state-machine.md) records the approved
+authoritative Expedition funding protocol: `POST /expeditions/launch` inserts
+`FUNDING_PENDING` (`resolve_at = NULL`, provisional cached `success_chance`,
+occupying `expeditions_current_idx`) and stages `expedition.funding_requested`
+(v1). `ship-service` serializes spending against `POST /ships/repair`,
+deduplicates by `expedition_id` in `expedition_funding_ledger`, and settles in
+one atomic conditional debit: emitting `expedition.funding_confirmed` +
+`ship.status_updated` (v2, ADR-0015 revision bump) on success, or
+`expedition.funding_rejected` (`INSUFFICIENT_MATERIALS`, no Ship write/revision
+bump) on insufficient materials. `IN_FLIGHT` anchors `resolve_at` at
+confirmation time and overwrites `success_chance` from authoritative
+`hull_health`; `FUNDING_REJECTED` frees the active slot without triggering
+`EXPEDITION_COOLDOWN`. Phase 1 immediate `IN_FLIGHT` launch remains the
+delivered baseline until #335 (`ship-service`), #348 (`expedition-service` /
+`expedition-worker`), and #355 (`web-frontend`) ship.

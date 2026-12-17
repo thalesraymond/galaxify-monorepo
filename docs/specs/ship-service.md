@@ -92,3 +92,21 @@ and explicit shared-outbox publication during maintenance. Normal Ship
 writers remain paused until Expedition baseline application is verified.
 The one-off maintenance command is included in #324; the general scheduled
 relay and funding serialization remain separate work.
+
+## Approved follow-up: Authoritative expedition funding & spending serialization (#323)
+
+**Status: approved contract, not implemented.** The Phase 1 behavior above
+remains the delivered baseline until #335 lands.
+
+[ADR-0017](../adr/0017-expedition-funding-state-machine.md) defines the
+approved Ship-side funding settlement and spending serialization contract:
+
+- **Spending serialization:** `POST /ships/repair` and the `expedition.funding_requested` consumer must serialize per-Ship mutations (row-level lock / atomic conditional update on `ships`) so concurrent repairs and expedition funding cannot race or overdraw `materials_balance`.
+- **Operation-level idempotency ledger (`expedition_funding_ledger`):**
+  - Table keyed by `expedition_id PRIMARY KEY`: `(expedition_id, user_id, materials_invested, status IN ('CONFIRMED', 'REJECTED'), hull_health, materials_balance, created_at)`.
+  - Written atomically in the same database transaction as the conditional debit/rejection, `processed_events` insert, and `outbox` staging.
+  - Repeat deliveries for an already-settled `expedition_id` (including replays past `processed_events` 30-day retention or re-published requests) are safe idempotent no-ops and can never debit twice.
+- **Single-step settlement (`expedition.funding_requested` v1):**
+  - **Confirmed (`materials_balance >= materials_invested`):** Deducts `materials_invested` atomically, increments Ship `revision` once (per ADR-0015), inserts `expedition_funding_ledger` (`CONFIRMED`), and stages both `expedition.funding_confirmed` (v1, carrying authoritative `hull_health` and post-debit `materials_balance`) and `ship.status_updated` (v2) in `outbox` within the same transaction.
+  - **Rejected (`materials_balance < materials_invested`):** Inserts `expedition_funding_ledger` (`REJECTED`) and stages `expedition.funding_rejected` (v1, `reason: "INSUFFICIENT_MATERIALS"`) in `outbox` within the same transaction, with **no** `ships` mutation, **no** Ship `revision` increment, and **no** `ship.status_updated` event (per ADR-0015).
+- **Legacy cutover:** Any queued legacy `expedition.launched` v1 messages are drained before cutover (or accepted by `ship-service` as a legacy alias during rollout).

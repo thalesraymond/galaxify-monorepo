@@ -619,3 +619,42 @@ timestamps. Existing event-ID deduplication and transactional outbox semantics
 remain in force. The ADR specifies strict-newer cache application, legacy
 snapshot acknowledgment, validation failures, and the coordinated maintenance
 cutover; zero-downtime mixed-version operation is not required.
+
+## Approved follow-up: Expedition funding event contracts (#323)
+
+**Status: approved contract, not implemented.** The version 1 event definitions
+above describe the delivered baseline.
+
+[ADR-0017](../adr/0017-expedition-funding-state-machine.md) defines the
+approved three-event funding contract on `galaxify.events` (using the standard
+`pkg/events` envelope; `expedition.funding_requested` replaces
+`expedition.launched` at launch time once #335 and #348 ship):
+
+```go
+// pkg/events/expedition_funding_requested.go (routing key: "expedition.funding_requested")
+type ExpeditionFundingRequested struct {
+    Version           int    `json:"version"`            // 1
+    ExpeditionID      string `json:"expedition_id"`      // UUID
+    UserID            string `json:"user_id"`            // UUID
+    MaterialsInvested int    `json:"materials_invested"`
+}
+
+// pkg/events/expedition_funding_confirmed.go (routing key: "expedition.funding_confirmed")
+type ExpeditionFundingConfirmed struct {
+    Version           int    `json:"version"`            // 1
+    ExpeditionID      string `json:"expedition_id"`      // UUID
+    UserID            string `json:"user_id"`            // UUID
+    MaterialsInvested int    `json:"materials_invested"`
+    HullHealth        int    `json:"hull_health"`        // 0-100 (authoritative at debit)
+    MaterialsBalance  int    `json:"materials_balance"`  // post-debit balance
+}
+
+// pkg/events/expedition_funding_rejected.go (routing key: "expedition.funding_rejected")
+type ExpeditionFundingRejected struct {
+    Version           int    `json:"version"`            // 1
+    ExpeditionID      string `json:"expedition_id"`      // UUID
+    UserID            string `json:"user_id"`            // UUID
+    MaterialsInvested int    `json:"materials_invested"`
+    Reason            string `json:"reason"`             // "INSUFFICIENT_MATERIALS"
+}
+```
