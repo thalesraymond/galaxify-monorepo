@@ -15,6 +15,8 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/env"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/rabbitmq"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 	"github.com/thalesraymond/galaxify-monorepo/workers/expedition-worker/internal/expedition"
 )
 
@@ -34,7 +36,7 @@ const (
 // at-least-once delivery (ADR-0004).
 
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	logger := slog.New(sharedhttp.NewSlogHandler(slog.NewTextHandler(os.Stderr, nil)))
 
 	if err := run(logger); err != nil {
 		logger.Error(serviceName+" failed", "error", err)
@@ -52,6 +54,18 @@ func run(logger *slog.Logger) error {
 
 	startupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+
+	shutdownTelemetry, err := telemetry.Setup(startupCtx, serviceName, telemetry.WithLogger(logger))
+	if err != nil {
+		return fmt.Errorf("setup telemetry: %w", err)
+	}
+	defer func() {
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer flushCancel()
+		if err := shutdownTelemetry(flushCtx); err != nil {
+			logger.Warn("shutdown telemetry", "error", err)
+		}
+	}()
 
 	pool, err := pgxpool.New(startupCtx, dbURL)
 	if err != nil {

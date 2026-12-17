@@ -48,6 +48,8 @@ CREATE TABLE outbox (
     event_type   TEXT NOT NULL,
     payload      JSONB NOT NULL,
     request_id   TEXT,
+    traceparent  TEXT,
+    tracestate   TEXT,
     status       TEXT NOT NULL DEFAULT 'PENDING'
                  CHECK (status IN ('PENDING', 'PUBLISHED')),
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),

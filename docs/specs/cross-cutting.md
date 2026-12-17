@@ -619,3 +619,28 @@ timestamps. Existing event-ID deduplication and transactional outbox semantics
 remain in force. The ADR specifies strict-newer cache application, legacy
 snapshot acknowledgment, validation failures, and the coordinated maintenance
 cutover; zero-downtime mixed-version operation is not required.
+
+---
+
+## 8. Distributed Trace Context Propagation (`pkg/telemetry`, #326)
+
+Governed by [ADR-0019](../adr/0019-distributed-trace-context-propagation.md).
+
+### Telemetry bootstrap (`pkg/telemetry`)
+
+- `telemetry.Setup(ctx, serviceName, opts...)` configures W3C `TraceContext` propagation, `ParentBased(TraceIDRatioBased(ratio))` sampling (`OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG`, defaulting to `1.0`), `service.name` resource attribute, and OTLP/HTTP (`otlptracehttp`) export when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set and `OTEL_SDK_DISABLED != "true"`.
+- When no OTLP endpoint is configured, `Setup` installs a live non-exporting `TracerProvider` so valid `traceparent`/`tracestate` IDs are still generated, persisted, propagated, and logged with zero network I/O.
+- Local development uses `jaegertracing/all-in-one` in `docker-compose.yml` (OTLP/HTTP `:4318`, Jaeger UI `:16686`).
+
+### HTTP ingress & structured logging (`pkg/sharedhttp`)
+
+- `sharedhttp.TracingMiddleware` extracts W3C `traceparent`/`tracestate` (capping `tracestate` at `<= 512` ASCII bytes and dropping invalid/oversized values) and opens a `SpanKindServer` span named `<METHOD> <route_pattern>`, recording `request_id`, `http.request.method`, `http.route`, `http.response.status_code`, and Galaxify `error.code`. Absent or malformed `traceparent` never returns `4xx` and starts a fresh root trace.
+- `sharedhttp.NewSlogHandler` wraps `telemetry.NewSlogHandler` so context-aware `slog` records carry `trace_id`, `span_id`, and `request_id` whenever present in `ctx`.
+
+### Outbox & RabbitMQ propagation (`pkg/events`)
+
+- Every service `outbox` table and mirrored worker schema stores nullable `traceparent TEXT` and `tracestate TEXT` alongside `request_id`.
+- `OutboxDrainer.Drain` strips any ambient span/request ID from `ctx`, records an internal `outbox.drain` batch span, and for each `OutboxRecord` extracts only that row's `traceparent`/`tracestate` onto a clean context as the parent of a `SpanKindProducer` span (`<event_type> publish`) linked via Span Link to `outbox.drain`.
+- `Publisher.Publish` injects W3C `traceparent`/`tracestate` into AMQP `Publishing.Headers` alongside `x-request-id` (keeping `Envelope` JSON unchanged per ADR-0005).
+- `Subscriber` extracts `traceparent`/`tracestate` from `Delivery.Headers` into a `SpanKindConsumer` span (`<event_type> process`). Delayed/republish retries preserve the upstream `traceparent`/`tracestate` as sibling spans, recording `retry_count` (`x-retry-count`) and linking to `x-prior-span-context` when present.
+- Tokens, passwords, emails, usernames, Daily `title`/`description`, raw bodies, SQL parameters, and credential-bearing URLs are excluded from all spans, links, `tracestate`, and logs.

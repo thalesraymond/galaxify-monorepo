@@ -16,6 +16,7 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/apps/daily-service/internal/database"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 const dailyCompletedEventType = "daily.completed"
@@ -406,11 +407,14 @@ func (m *DailyManager) Complete(ctx context.Context, userID, id uuid.UUID) (Comp
 		return Completion{}, fmt.Errorf("marshal daily.completed event: %w", err)
 	}
 	requestID := sharedhttp.RequestIDFromContext(ctx)
+	traceparent, tracestate := telemetry.InjectTraceContext(ctx)
 	if err := s.InsertOutbox(ctx, database.InsertOutboxParams{
-		EventID:   pgtype.UUID{Bytes: uuid.New(), Valid: true},
-		EventType: dailyCompletedEventType,
-		Payload:   payload,
-		RequestID: pgtype.Text{String: requestID, Valid: requestID != ""},
+		EventID:     pgtype.UUID{Bytes: uuid.New(), Valid: true},
+		EventType:   dailyCompletedEventType,
+		Payload:     payload,
+		RequestID:   pgtype.Text{String: requestID, Valid: requestID != ""},
+		Traceparent: pgtype.Text{String: traceparent, Valid: traceparent != ""},
+		Tracestate:  pgtype.Text{String: tracestate, Valid: tracestate != ""},
 	}); err != nil {
 		return Completion{}, fmt.Errorf("insert daily.completed outbox event: %w", err)
 	}

@@ -211,3 +211,11 @@ two-minute commit-to-broker-ack objective applies only under healthy,
 within-capacity conditions. The HTTP-triggered drain (ADR-0004) remains the
 delivered baseline until implementation ticket #334 ships; recovery evidence
 is #347, DLQ/replay #336, metrics #338.
+
+## [2026-12-17] implement | Propagate W3C trace context across HTTP, outbox, and RabbitMQ (#326)
+
+Implemented `pkg/telemetry`, `sharedhttp.TracingMiddleware` + `sharedhttp.NewSlogHandler`,
+ambient-span-isolated `OutboxDrainer.Drain` with `outbox.drain` Span Links,
+AMQP `Publisher`/`Subscriber` W3C propagation and sibling retry links,
+migrations and `sqlc` updates across all 4 services and 2 workers, Jaeger in
+`docker-compose.yml`, and [ADR-0019](../adr/0019-distributed-trace-context-propagation.md).

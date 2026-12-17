@@ -13,6 +13,7 @@ import (
 	"github.com/rabbitmq/amqp091-go"
 
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 // PublisherChannel is the subset of amqp091.Channel the Publisher needs.
@@ -191,6 +192,7 @@ func (p *Publisher) Publish(ctx context.Context, eventType string, payload any, 
 		}
 		props.Headers["x-request-id"] = requestID
 	}
+	props.Headers = telemetry.InjectAMQPHeaders(ctx, props.Headers)
 
 	expectedDeliveryTag := p.channel.GetNextPublishSeqNo()
 	err = p.channel.Publish(

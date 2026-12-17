@@ -9,9 +9,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 	"github.com/thalesraymond/galaxify-monorepo/workers/daily-cron/internal/database"
 )
 
@@ -126,11 +129,18 @@ func (w *Worker) markBatch(ctx context.Context, now time.Time) (int, error) {
 		}
 
 		for _, daily := range dailies {
-			damage, err := tx.GetDamageAmount(ctx, daily.Difficulty)
+			itemCtx, span := otel.Tracer("galaxify/daily-cron").Start(ctx, "daily.rollover")
+			damage, err := tx.GetDamageAmount(itemCtx, daily.Difficulty)
 			if err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				span.End()
 				return err
 			}
-			if err := tx.RollOverPendingDaily(ctx, daily, now); err != nil {
+			if err := tx.RollOverPendingDaily(itemCtx, daily, now); err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				span.End()
 				return err
 			}
 			payload, err := json.Marshal(events.DailyMissed{
@@ -140,15 +150,25 @@ func (w *Worker) markBatch(ctx context.Context, now time.Time) (int, error) {
 				DamageAmount: int(damage),
 			})
 			if err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				span.End()
 				return fmt.Errorf("marshal daily.missed event: %w", err)
 			}
-			if err := tx.InsertOutbox(ctx, database.InsertOutboxParams{
-				EventID:   pgtype.UUID{Bytes: uuid.New(), Valid: true},
-				EventType: dailyMissedEventType,
-				Payload:   payload,
+			traceparent, tracestate := telemetry.InjectTraceContext(itemCtx)
+			if err := tx.InsertOutbox(itemCtx, database.InsertOutboxParams{
+				EventID:     pgtype.UUID{Bytes: uuid.New(), Valid: true},
+				EventType:   dailyMissedEventType,
+				Payload:     payload,
+				Traceparent: pgtype.Text{String: traceparent, Valid: traceparent != ""},
+				Tracestate:  pgtype.Text{String: tracestate, Valid: tracestate != ""},
 			}); err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				span.End()
 				return err
 			}
+			span.End()
 		}
 
 		marked = len(dailies)

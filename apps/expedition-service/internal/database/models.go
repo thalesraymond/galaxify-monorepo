@@ -36,6 +36,8 @@ type Outbox struct {
 	CreatedAt   pgtype.Timestamptz
 	PublishedAt pgtype.Timestamptz
 	RequestID   pgtype.Text
+	Traceparent pgtype.Text
+	Tracestate  pgtype.Text
 }
 
 type ProcessedEvent struct {

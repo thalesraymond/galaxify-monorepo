@@ -28,6 +28,13 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
 
 ## Decisions
 
+- [Distributed trace context propagation (ADR-0019)](../adr/0019-distributed-trace-context-propagation.md) —
+  On 2026-12-17, #326 implemented W3C `traceparent`/`tracestate` propagation
+  across `pkg/telemetry`, `pkg/sharedhttp` (`TracingMiddleware`, `NewSlogHandler`),
+  transactional `outbox` tables/workers (`OutboxDrainer` ambient-span isolation
+  + `outbox.drain` Span Links), and RabbitMQ `Publisher`/`Subscriber` (with
+  sibling retry spans and `x-prior-span-context` links), plus Jaeger in
+  `docker-compose.yml`.
 - [Scheduled outbox relay (ADR-0016)](../adr/0016-scheduled-outbox-relay.md) —
   On 2026-11-16, #322 approved four per-database ACA scheduled Jobs draining
   each service outbox every minute through the shared drainer seam, with

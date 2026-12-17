@@ -18,6 +18,7 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 var (
@@ -123,11 +124,14 @@ func (h *RegistrationHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	requestID := sharedhttp.RequestIDFromContext(r.Context())
+	traceparent, tracestate := telemetry.InjectTraceContext(r.Context())
 	if err := store.InsertOutbox(r.Context(), database.InsertOutboxParams{
-		EventID:   pgtype.UUID{Bytes: uuid.New(), Valid: true},
-		EventType: userCreatedEventType,
-		Payload:   eventPayload,
-		RequestID: pgtype.Text{String: requestID, Valid: requestID != ""},
+		EventID:     pgtype.UUID{Bytes: uuid.New(), Valid: true},
+		EventType:   userCreatedEventType,
+		Payload:     eventPayload,
+		RequestID:   pgtype.Text{String: requestID, Valid: requestID != ""},
+		Traceparent: pgtype.Text{String: traceparent, Valid: traceparent != ""},
+		Tracestate:  pgtype.Text{String: tracestate, Valid: tracestate != ""},
 	}); err != nil {
 		sharedhttp.WriteInternal(w, r, err, h.logger)
 		return

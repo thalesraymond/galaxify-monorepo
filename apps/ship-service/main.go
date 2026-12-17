@@ -22,6 +22,7 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/rabbitmq"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 const serviceName = "ship-service"
@@ -36,7 +37,7 @@ const (
 )
 
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	logger := slog.New(sharedhttp.NewSlogHandler(slog.NewTextHandler(os.Stderr, nil)))
 
 	if err := run(logger); err != nil {
 		logger.Error(serviceName+" failed", "error", err)
@@ -57,6 +58,18 @@ func run(logger *slog.Logger) error {
 
 	timeoutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+
+	shutdownTelemetry, err := telemetry.Setup(timeoutCtx, serviceName, telemetry.WithLogger(logger))
+	if err != nil {
+		return fmt.Errorf("setup telemetry: %w", err)
+	}
+	defer func() {
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer flushCancel()
+		if err := shutdownTelemetry(flushCtx); err != nil {
+			logger.Warn("shutdown telemetry", "error", err)
+		}
+	}()
 
 	// Long-lived context for the event subscriber. The startup ctx above has a
 	// 15s timeout and must NOT be reused for handlers — it expires shortly
@@ -162,7 +175,7 @@ func run(logger *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:    httpAddr,
-		Handler: sharedhttp.RequestIDMiddleware(outboxDrainer.DrainAfterRequest(mux, 50)),
+		Handler: sharedhttp.RequestIDMiddleware(sharedhttp.TracingMiddleware(outboxDrainer.DrainAfterRequest(mux, 50))),
 	}
 
 	serveErr := make(chan error, 1)

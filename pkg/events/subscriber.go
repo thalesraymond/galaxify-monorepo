@@ -8,8 +8,13 @@ import (
 	"sync"
 
 	"github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 type HandlerFunc func(ctx context.Context, eventType string, payload []byte) error
@@ -146,24 +151,51 @@ func (s *Subscriber) Start(ctx context.Context) error {
 			defer s.wg.Done()
 			for msg := range msgs {
 				handlerCtx := ctx
+				var requestID string
 
 				if msg.Headers != nil {
-					if requestID, ok := msg.Headers["x-request-id"].(string); ok {
-						handlerCtx = sharedhttp.WithRequestID(handlerCtx, requestID)
+					if rid, ok := msg.Headers["x-request-id"].(string); ok {
+						requestID = rid
+						handlerCtx = sharedhttp.WithRequestID(handlerCtx, rid)
 					}
+					handlerCtx = telemetry.ExtractAMQPHeaders(handlerCtx, msg.Headers)
 				}
+
+				spanOpts := []trace.SpanStartOption{
+					trace.WithSpanKind(trace.SpanKindConsumer),
+				}
+				attrs := []attribute.KeyValue{
+					attribute.String("event.type", msg.RoutingKey),
+				}
+				if requestID != "" {
+					attrs = append(attrs, attribute.String("request_id", requestID))
+				}
+				if retryCount, ok := telemetry.RetryCountFromHeaders(msg.Headers); ok {
+					attrs = append(attrs, attribute.Int("retry_count", retryCount))
+				}
+				spanOpts = append(spanOpts, trace.WithAttributes(attrs...))
+				if priorSC, ok := telemetry.PriorSpanContextFromHeaders(msg.Headers); ok {
+					spanOpts = append(spanOpts, trace.WithLinks(trace.Link{SpanContext: priorSC}))
+				}
+
+				handlerCtx, span := otel.Tracer("galaxify/events").Start(
+					handlerCtx,
+					msg.RoutingKey+" process",
+					spanOpts...,
+				)
 
 				s.mu.RLock()
 				handler, ok := handlers[msg.RoutingKey]
 				s.mu.RUnlock()
 
 				if !ok {
-					s.logger.Warn("No handler registered for event type",
+					span.End()
+					s.logger.WarnContext(handlerCtx, "No handler registered for event type",
 						"event_type", msg.RoutingKey,
 					)
 					nackErr := msg.Nack(false, true)
 					if nackErr != nil {
-						s.logger.Error("Failed to nack message",
+						s.logger.ErrorContext(handlerCtx, "Failed to nack message",
 							"event_type", msg.RoutingKey,
 							"error", nackErr,
 						)
@@ -173,7 +205,10 @@ func (s *Subscriber) Start(ctx context.Context) error {
 				handlerErr := handler(handlerCtx, msg.RoutingKey, msg.Body)
 
 				if handlerErr != nil {
-					s.logger.Error("Handler error",
+					span.RecordError(handlerErr)
+					span.SetStatus(codes.Error, handlerErr.Error())
+					span.End()
+					s.logger.ErrorContext(handlerCtx, "Handler error",
 						"event_type", msg.RoutingKey,
 						"error", handlerErr,
 					)
@@ -183,6 +218,7 @@ func (s *Subscriber) Start(ctx context.Context) error {
 					_ = msg.Nack(false, false)
 
 				} else {
+					span.End()
 					_ = msg.Ack(false)
 				}
 			}
