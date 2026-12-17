@@ -53,4 +53,5 @@ type UserShipStateCache struct {
 	HullHealth       int32
 	MaterialsBalance int32
 	UpdatedAt        pgtype.Timestamptz
+	Revision         int64
 }

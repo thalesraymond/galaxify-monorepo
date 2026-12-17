@@ -108,6 +108,7 @@ func TestManagerRepair(t *testing.T) {
 					updated := test.current
 					updated.HullHealth += params.HullHealth
 					updated.MaterialsBalance -= params.MaterialsBalance
+					updated.Revision++
 					return updated, nil
 				},
 				insertOutbox: func(_ context.Context, arg database.InsertOutboxParams) error {
@@ -151,7 +152,7 @@ func TestManagerRepair(t *testing.T) {
 			if err := json.Unmarshal(outbox.Payload, &payload); err != nil {
 				t.Fatalf("decode outbox payload: %v", err)
 			}
-			wantPayload := events.ShipStatusUpdated{Version: 1, UserID: userID.String(), HullHealth: int(state.HullHealth), MaterialsBalance: int(state.MaterialsBalance)}
+			wantPayload := events.ShipStatusUpdated{Version: events.ShipStatusUpdatedVersion2, UserID: userID.String(), HullHealth: int(state.HullHealth), MaterialsBalance: int(state.MaterialsBalance), Revision: test.current.Revision + 1}
 			if payload != wantPayload {
 				t.Errorf("event payload = %#v, want %#v", payload, wantPayload)
 			}
@@ -229,7 +230,7 @@ func TestManagerGet(t *testing.T) {
 var testTime = time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
 
 func testShip(userID uuid.UUID, hullHealth, materialsBalance int32) database.Ship {
-	return database.Ship{UserID: pgtype.UUID{Bytes: userID, Valid: true}, HullHealth: hullHealth, MaterialsBalance: materialsBalance, Level: 2, UpdatedAt: pgtype.Timestamptz{Time: testTime, Valid: true}}
+	return database.Ship{UserID: pgtype.UUID{Bytes: userID, Valid: true}, HullHealth: hullHealth, MaterialsBalance: materialsBalance, Level: 2, UpdatedAt: pgtype.Timestamptz{Time: testTime, Valid: true}, Revision: 1}
 }
 
 func sequenceRoll(values ...int) repairRoll {

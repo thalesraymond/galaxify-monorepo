@@ -12,7 +12,7 @@ import (
 )
 
 const getShipCache = `-- name: GetShipCache :one
-SELECT user_id, hull_health, materials_balance, updated_at FROM user_ship_state_cache
+SELECT user_id, hull_health, materials_balance, updated_at, revision FROM user_ship_state_cache
 WHERE user_id = $1
 `
 
@@ -24,15 +24,47 @@ func (q *Queries) GetShipCache(ctx context.Context, userID pgtype.UUID) (UserShi
 		&i.HullHealth,
 		&i.MaterialsBalance,
 		&i.UpdatedAt,
+		&i.Revision,
 	)
 	return i, err
 }
 
+const listAllShipCache = `-- name: ListAllShipCache :many
+SELECT user_id, hull_health, materials_balance, updated_at, revision FROM user_ship_state_cache
+ORDER BY user_id
+`
+
+func (q *Queries) ListAllShipCache(ctx context.Context) ([]UserShipStateCache, error) {
+	rows, err := q.db.Query(ctx, listAllShipCache)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []UserShipStateCache
+	for rows.Next() {
+		var i UserShipStateCache
+		if err := rows.Scan(
+			&i.UserID,
+			&i.HullHealth,
+			&i.MaterialsBalance,
+			&i.UpdatedAt,
+			&i.Revision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const seedShipCache = `-- name: SeedShipCache :exec
 INSERT INTO user_ship_state_cache (
-    user_id, hull_health, materials_balance
+    user_id, hull_health, materials_balance, revision
 ) VALUES (
-    $1, $2, $3
+    $1, $2, $3, 0
 )
 ON CONFLICT (user_id) DO NOTHING
 `
@@ -48,33 +80,31 @@ func (q *Queries) SeedShipCache(ctx context.Context, arg SeedShipCacheParams) er
 	return err
 }
 
-const upsertShipCache = `-- name: UpsertShipCache :one
+const upsertShipCache = `-- name: UpsertShipCache :execrows
 INSERT INTO user_ship_state_cache (
-    user_id, hull_health, materials_balance
+    user_id, hull_health, materials_balance, revision
 ) VALUES (
-    $1, $2, $3
+    $1, $2, $3, $4
 )
 ON CONFLICT (user_id) DO UPDATE SET
     hull_health = EXCLUDED.hull_health,
     materials_balance = EXCLUDED.materials_balance,
+    revision = EXCLUDED.revision,
     updated_at = now()
-RETURNING user_id, hull_health, materials_balance, updated_at
+WHERE user_ship_state_cache.revision < EXCLUDED.revision
 `
 
 type UpsertShipCacheParams struct {
 	UserID           pgtype.UUID
 	HullHealth       int32
 	MaterialsBalance int32
+	Revision         int64
 }
 
-func (q *Queries) UpsertShipCache(ctx context.Context, arg UpsertShipCacheParams) (UserShipStateCache, error) {
-	row := q.db.QueryRow(ctx, upsertShipCache, arg.UserID, arg.HullHealth, arg.MaterialsBalance)
-	var i UserShipStateCache
-	err := row.Scan(
-		&i.UserID,
-		&i.HullHealth,
-		&i.MaterialsBalance,
-		&i.UpdatedAt,
-	)
-	return i, err
+func (q *Queries) UpsertShipCache(ctx context.Context, arg UpsertShipCacheParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertShipCache, arg.UserID, arg.HullHealth, arg.MaterialsBalance, arg.Revision)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

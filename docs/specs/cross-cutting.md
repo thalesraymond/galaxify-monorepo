@@ -86,10 +86,11 @@ type DailyMissed struct {
 
 // pkg/events/ship_status_updated.go
 type ShipStatusUpdated struct {
-    Version          int    `json:"version"`           // 1
+    Version          int   `json:"version"`            // 2 (1 is legacy)
     UserID           string `json:"user_id"`           // UUID
-    HullHealth       int    `json:"hull_health"`       // 0-100
-    MaterialsBalance int    `json:"materials_balance"`
+    HullHealth       int   `json:"hull_health"`        // 0-100
+    MaterialsBalance int   `json:"materials_balance"`
+    Revision         int64 `json:"revision,omitempty"` // positive per-Ship aggregate revision (required in v2)
 }
 
 // pkg/events/user_deleted.go
@@ -543,10 +544,9 @@ Daily/Ship/Expedition handlers and consumers) is specified in the per-service
 spec tickets (#9, #13, #12, #10), which are unblocked once these three
 implementation tickets land.
 
-## Approved follow-up: Ship snapshot payload version 2 (#324)
+## Ship snapshot payload version 2 (#324)
 
-**Status: approved contract, not implemented.** The version 1 event definitions
-above describe the delivered baseline.
+**Status: implemented (#324).**
 
 [ADR-0015](../adr/0015-ship-snapshot-aggregate-revisions.md) adds a required
 positive signed 64-bit `revision` to `ShipStatusUpdated` payload version 2.

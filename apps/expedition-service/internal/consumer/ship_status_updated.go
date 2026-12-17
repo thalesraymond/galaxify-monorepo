@@ -19,6 +19,16 @@ func HandleShipStatusUpdated(
 	_ events.Envelope,
 	data events.ShipStatusUpdated,
 ) error {
+	switch data.Version {
+	case events.ShipStatusUpdatedVersion1:
+		// Legacy v1 snapshots cannot be ordered safely; acknowledge without mutating the projection.
+		return nil
+	case events.ShipStatusUpdatedVersion2:
+		// Validated below.
+	default:
+		return fmt.Errorf("unsupported ship.status_updated version %d", data.Version)
+	}
+
 	userID, err := sharedhttp.ParseUUID(data.UserID)
 	if err != nil {
 		return fmt.Errorf("invalid user_id %q: %w", data.UserID, err)
@@ -30,11 +40,15 @@ func HandleShipStatusUpdated(
 	if data.MaterialsBalance < 0 || data.MaterialsBalance > math.MaxInt32 {
 		return fmt.Errorf("invalid materials_balance %d", data.MaterialsBalance)
 	}
+	if data.Revision <= 0 {
+		return fmt.Errorf("invalid revision %d", data.Revision)
+	}
 
 	_, err = database.New(tx).UpsertShipCache(ctx, database.UpsertShipCacheParams{
 		UserID:           userID,
 		HullHealth:       int32(data.HullHealth),
 		MaterialsBalance: int32(data.MaterialsBalance),
+		Revision:         data.Revision,
 	})
 	if err != nil {
 		return fmt.Errorf("upsert ship cache: %w", err)
