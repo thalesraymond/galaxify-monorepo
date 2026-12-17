@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
+	usersession "github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/session"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
@@ -60,13 +62,18 @@ func (m *mockMeStore) InsertOutbox(ctx context.Context, arg database.InsertOutbo
 
 func newTestMeHandler(t *testing.T, store MeStore) (*MeHandler, *fakeTxStarter) {
 	t.Helper()
+	return newTestMeHandlerWithPasswordChanger(t, store, &mockSessionManager{})
+}
+
+func newTestMeHandlerWithPasswordChanger(t *testing.T, store MeStore, passwordChanger PasswordChanger) (*MeHandler, *fakeTxStarter) {
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	// Use a static AuthHandshake with a no-op cache for unit tests —
 	// auth middleware is tested separately in pkg/sharedhttp.
 	cache := &noopJWKSCache{}
 	authHandshake := sharedhttp.NewAuthHandshake(cache)
 	starter := &fakeTxStarter{}
-	handler := NewMeHandler(store, starter, func(pgx.Tx) MeStore { return store }, authHandshake, logger)
+	handler := NewMeHandler(store, starter, func(pgx.Tx) MeStore { return store }, passwordChanger, authHandshake, logger)
 	return handler, starter
 }
 
@@ -509,6 +516,131 @@ func TestDeleteMe(t *testing.T) {
 
 			if tt.assertOutbox != nil {
 				tt.assertOutbox(t, outboxArg)
+			}
+		})
+	}
+}
+
+func TestChangePassword(t *testing.T) {
+	userID := uuid.New()
+	pgID := pgtype.UUID{Bytes: userID, Valid: true}
+
+	tests := []struct {
+		name           string
+		userID         string
+		body           string
+		changePassword func(context.Context, pgtype.UUID, string, string) error
+		wantStatus     int
+		wantFieldError map[string]string
+		wantErrorCode  string
+	}{
+		{
+			name:   "changes password and returns 204 with empty body",
+			userID: userID.String(),
+			body:   `{"current_password":"secret123","new_password":"newsecret123"}`,
+			changePassword: func(_ context.Context, gotID pgtype.UUID, current, next string) error {
+				if gotID != pgID {
+					t.Errorf("userID = %v, want %v", gotID, pgID)
+				}
+				if current != "secret123" {
+					t.Errorf("current_password = %q, want secret123", current)
+				}
+				if next != "newsecret123" {
+					t.Errorf("new_password = %q, want newsecret123", next)
+				}
+				return nil
+			},
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:           "invalid JSON body",
+			userID:         userID.String(),
+			body:           `{`,
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"body": "invalid JSON body"},
+		},
+		{
+			name:           "missing current password",
+			userID:         userID.String(),
+			body:           `{"new_password":"newsecret123"}`,
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"current_password": "current_password is required"},
+		},
+		{
+			name:           "missing new password",
+			userID:         userID.String(),
+			body:           `{"current_password":"secret123"}`,
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"new_password": "new_password is required"},
+		},
+		{
+			name:           "new password too short",
+			userID:         userID.String(),
+			body:           `{"current_password":"secret123","new_password":"short"}`,
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"new_password": "new_password must be at least 8 characters"},
+		},
+		{
+			name:           "new password too long",
+			userID:         userID.String(),
+			body:           `{"current_password":"secret123","new_password":"` + strings.Repeat("a", 129) + `"}`,
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"new_password": "new_password must be at most 128 characters"},
+		},
+		{
+			name:   "wrong current password",
+			userID: userID.String(),
+			body:   `{"current_password":"wrongpassword","new_password":"newsecret123"}`,
+			changePassword: func(context.Context, pgtype.UUID, string, string) error {
+				return usersession.ErrInvalidCredentials
+			},
+			wantStatus:    http.StatusUnauthorized,
+			wantErrorCode: "USER_INVALID_CREDENTIALS",
+		},
+		{
+			name:   "persistence failure",
+			userID: userID.String(),
+			body:   `{"current_password":"secret123","new_password":"newsecret123"}`,
+			changePassword: func(context.Context, pgtype.UUID, string, string) error {
+				return errors.New("database down")
+			},
+			wantStatus:    http.StatusInternalServerError,
+			wantErrorCode: "INTERNAL_ERROR",
+		},
+		{
+			name:          "invalid user identity in context",
+			userID:        "not-a-uuid",
+			body:          `{"current_password":"secret123","new_password":"newsecret123"}`,
+			wantStatus:    http.StatusUnauthorized,
+			wantErrorCode: "AUTH_INVALID_TOKEN",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager := &mockSessionManager{changePassword: tt.changePassword}
+			handler, _ := newTestMeHandlerWithPasswordChanger(t, &mockMeStore{}, manager)
+			rec := httptest.NewRecorder()
+			req := newTestRequest(t, http.MethodPost, "/users/me/password", tt.body)
+
+			handler.ChangePassword(rec, req, tt.userID)
+
+			wantStatus(t, rec, tt.wantStatus)
+
+			if tt.wantFieldError != nil {
+				for field, wantMessage := range tt.wantFieldError {
+					wantFieldError(t, rec, field, wantMessage)
+				}
+				return
+			}
+
+			if tt.wantErrorCode != "" {
+				wantErrorCode(t, rec, tt.wantErrorCode)
+				return
+			}
+
+			if rec.Body.Len() != 0 {
+				t.Errorf("expected empty 204 body, got %q", rec.Body.String())
 			}
 		})
 	}

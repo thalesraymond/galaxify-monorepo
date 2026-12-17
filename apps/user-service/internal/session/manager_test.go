@@ -25,6 +25,15 @@ type memorySessionStore struct {
 	deleted bool
 }
 
+func (s *memorySessionStore) GetRefreshTokenByToken(_ context.Context, token string) (database.RefreshToken, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.deleted || s.row.Token != token {
+		return database.RefreshToken{}, pgx.ErrNoRows
+	}
+	return s.row, nil
+}
+
 func (s *memorySessionStore) GetRefreshTokenByTokenForUpdate(_ context.Context, token string) (database.RefreshToken, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -62,8 +71,24 @@ func (s *memorySessionStore) DeleteRefreshTokensByFamilyID(_ context.Context, _ 
 	return nil
 }
 
-func (s *memorySessionStore) GetUserByID(context.Context, pgtype.UUID) (database.User, error) {
+func (s *memorySessionStore) DeleteRefreshTokensByUserID(_ context.Context, _ pgtype.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deleted = true
+	s.family = map[string]database.RefreshToken{}
+	return nil
+}
+
+func (s *memorySessionStore) GetUserByIDForUpdate(context.Context, pgtype.UUID) (database.User, error) {
 	return database.User{Email: "user@example.com"}, nil
+}
+
+func (s *memorySessionStore) GetUserByEmailForUpdate(context.Context, string) (database.User, error) {
+	return database.User{Email: "user@example.com"}, nil
+}
+
+func (s *memorySessionStore) UpdateUserPasswordHash(context.Context, database.UpdateUserPasswordHashParams) error {
+	return nil
 }
 
 // noOpTx is sufficient because manager tests use an in-memory store; production
@@ -111,9 +136,13 @@ type transactionStore struct {
 	tx *memoryTx
 }
 
-func (s transactionStore) GetRefreshTokenByTokenForUpdate(ctx context.Context, token string) (database.RefreshToken, error) {
+func (s transactionStore) GetUserByIDForUpdate(ctx context.Context, id pgtype.UUID) (database.User, error) {
 	s.tx.store.rowLock.Lock()
 	s.tx.locked = true
+	return s.memorySessionStore.GetUserByIDForUpdate(ctx, id)
+}
+
+func (s transactionStore) GetRefreshTokenByTokenForUpdate(ctx context.Context, token string) (database.RefreshToken, error) {
 	return s.memorySessionStore.GetRefreshTokenByTokenForUpdate(ctx, token)
 }
 
@@ -191,6 +220,9 @@ func TestManagerRotateReturnsDomainUserID(t *testing.T) {
 	if rotation.RefreshToken == "" || rotation.RefreshToken == "presented" {
 		t.Errorf("Rotation.RefreshToken = %q, want a fresh replacement", rotation.RefreshToken)
 	}
+	if rotation.IssuedAt.IsZero() {
+		t.Error("Rotation.IssuedAt is zero, want pre-commit timestamp")
+	}
 }
 
 func TestGenerateRefreshTokenIsOpaqueAndDistinct(t *testing.T) {
@@ -216,6 +248,9 @@ func TestGenerateRefreshTokenIsOpaqueAndDistinct(t *testing.T) {
 
 type failingStore struct{}
 
+func (failingStore) GetRefreshTokenByToken(context.Context, string) (database.RefreshToken, error) {
+	return database.RefreshToken{}, errors.New("database unavailable")
+}
 func (failingStore) GetRefreshTokenByTokenForUpdate(context.Context, string) (database.RefreshToken, error) {
 	return database.RefreshToken{}, errors.New("database unavailable")
 }
@@ -224,6 +259,13 @@ func (failingStore) InsertRefreshToken(context.Context, database.InsertRefreshTo
 	return database.RefreshToken{}, nil
 }
 func (failingStore) DeleteRefreshTokensByFamilyID(context.Context, pgtype.UUID) error { return nil }
-func (failingStore) GetUserByID(context.Context, pgtype.UUID) (database.User, error) {
+func (failingStore) DeleteRefreshTokensByUserID(context.Context, pgtype.UUID) error   { return nil }
+func (failingStore) GetUserByIDForUpdate(context.Context, pgtype.UUID) (database.User, error) {
 	return database.User{}, nil
+}
+func (failingStore) GetUserByEmailForUpdate(context.Context, string) (database.User, error) {
+	return database.User{}, nil
+}
+func (failingStore) UpdateUserPasswordHash(context.Context, database.UpdateUserPasswordHashParams) error {
+	return nil
 }

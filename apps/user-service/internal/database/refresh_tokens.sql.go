@@ -31,6 +31,16 @@ func (q *Queries) DeleteRefreshTokensByFamilyID(ctx context.Context, familyID pg
 	return err
 }
 
+const deleteRefreshTokensByUserID = `-- name: DeleteRefreshTokensByUserID :exec
+DELETE FROM refresh_tokens
+WHERE user_id = $1
+`
+
+func (q *Queries) DeleteRefreshTokensByUserID(ctx context.Context, userID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteRefreshTokensByUserID, userID)
+	return err
+}
+
 const getRefreshTokenByToken = `-- name: GetRefreshTokenByToken :one
 SELECT id, user_id, token, family_id, used, expires_at, created_at FROM refresh_tokens
 WHERE token = $1
