@@ -23,10 +23,11 @@ var AccessTokenLifetime = 15 * time.Minute
 
 type Claims struct {
 	jwt.RegisteredClaims
-	Email string `json:"email"`
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"email_verified"`
 }
 
-func IssueAccessToken(privKey crypto.PrivateKey, kid, userID, email string) (tokenString string, err error) {
+func IssueAccessToken(privKey crypto.PrivateKey, kid, userID, email string, emailVerified bool) (tokenString string, err error) {
 	now := time.Now()
 
 	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, Claims{
@@ -37,7 +38,8 @@ func IssueAccessToken(privKey crypto.PrivateKey, kid, userID, email string) (tok
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(AccessTokenLifetime)),
 		},
-		Email: email,
+		Email:         email,
+		EmailVerified: emailVerified,
 	})
 
 	token.Header["kid"] = kid

@@ -11,23 +11,31 @@ import (
 )
 
 type Querier interface {
+	ConsumeEmailVerificationToken(ctx context.Context, id int64) error
+	DeleteEmailVerificationTokenByID(ctx context.Context, id int64) error
 	DeleteExpiredRefreshTokens(ctx context.Context) error
 	DeleteOldProcessedEvents(ctx context.Context) (int64, error)
 	DeleteRefreshTokensByFamilyID(ctx context.Context, familyID pgtype.UUID) error
 	DeleteUserByID(ctx context.Context, id pgtype.UUID) error
+	GetEmailVerificationTokenByHashForUpdate(ctx context.Context, tokenHash string) (EmailVerificationToken, error)
 	GetLatestSigningKey(ctx context.Context) (JwtKey, error)
 	GetRefreshTokenByToken(ctx context.Context, token string) (RefreshToken, error)
 	GetRefreshTokenByTokenForUpdate(ctx context.Context, token string) (RefreshToken, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
+	GetUserByIDForUpdate(ctx context.Context, id pgtype.UUID) (User, error)
+	InsertEmailVerificationToken(ctx context.Context, arg InsertEmailVerificationTokenParams) (EmailVerificationToken, error)
 	InsertOutbox(ctx context.Context, arg InsertOutboxParams) error
 	InsertProcessedEvent(ctx context.Context, eventID pgtype.UUID) (int64, error)
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) (RefreshToken, error)
 	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) (JwtKey, error)
 	InsertUser(ctx context.Context, arg InsertUserParams) (User, error)
 	ListPendingOutbox(ctx context.Context, limit int32) ([]Outbox, error)
+	ListRecentEmailVerificationTokenTimesForUser(ctx context.Context, arg ListRecentEmailVerificationTokenTimesForUserParams) ([]pgtype.Timestamptz, error)
 	MarkOutboxPublished(ctx context.Context, id int64) error
 	MarkRefreshTokenUsed(ctx context.Context, id int64) error
+	MarkUserEmailVerified(ctx context.Context, arg MarkUserEmailVerifiedParams) (int64, error)
+	RevokeActiveEmailVerificationTokensForUser(ctx context.Context, userID pgtype.UUID) error
 	UpdateUserUsername(ctx context.Context, arg UpdateUserUsernameParams) (User, error)
 }
 

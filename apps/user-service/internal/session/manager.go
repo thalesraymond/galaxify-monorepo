@@ -24,9 +24,10 @@ var (
 // Rotation is the replacement credential and identity required to mint a new
 // access token after a successful refresh-token rotation.
 type Rotation struct {
-	RefreshToken string
-	UserID       uuid.UUID
-	Email        string
+	RefreshToken  string
+	UserID        uuid.UUID
+	Email         string
+	EmailVerified bool
 }
 
 // Manager is the session lifecycle boundary used by the HTTP handler.
@@ -108,7 +109,7 @@ func (m *manager) Rotate(ctx context.Context, presentedToken string) (rotation R
 	if err := tx.Commit(ctx); err != nil {
 		return Rotation{}, refreshUnavailable("commit refresh rotation", err)
 	}
-	return Rotation{RefreshToken: newToken, UserID: uuidFromPg(row.UserID), Email: user.Email}, nil
+	return Rotation{RefreshToken: newToken, UserID: uuidFromPg(row.UserID), Email: user.Email, EmailVerified: user.EmailVerified}, nil
 }
 
 // Logout revokes the presented token's family without revealing whether it was

@@ -95,20 +95,14 @@ func (h *SessionHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, refreshToken, err := h.tokenIssuer.IssueSession(r.Context(), user.ID, user.Email)
+	accessToken, refreshToken, err := h.tokenIssuer.IssueSession(r.Context(), user.ID, user.Email, user.EmailVerified)
 	if err != nil {
 		sharedhttp.WriteInternal(w, r, err, h.logger)
 		return
 	}
 
 	sharedhttp.WriteJSON(w, http.StatusOK, authSessionResponse{
-		User: userResponse{
-			ID:        sharedhttp.UUIDToString(user.ID),
-			Email:     user.Email,
-			Username:  user.Username,
-			CreatedAt: formatTimestamp(user.CreatedAt.Time),
-			UpdatedAt: formatTimestamp(user.UpdatedAt.Time),
-		},
+		User:         userToResponse(user),
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 	})
@@ -164,7 +158,7 @@ func (h *SessionHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, err := auth.IssueAccessToken(h.tokenIssuer.privateKey, h.tokenIssuer.kid, rotation.UserID.String(), rotation.Email)
+	accessToken, err := auth.IssueAccessToken(h.tokenIssuer.privateKey, h.tokenIssuer.kid, rotation.UserID.String(), rotation.Email, rotation.EmailVerified)
 	if err != nil {
 		sharedhttp.WriteInternal(w, r, err, h.logger)
 		return

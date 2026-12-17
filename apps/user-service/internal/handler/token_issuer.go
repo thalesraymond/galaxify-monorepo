@@ -40,7 +40,7 @@ func NewTokenIssuer(privateKey ed25519.PrivateKey, kid string, store refreshToke
 
 // IssueSession creates a new refresh token family and a signed access token for
 // the given user. The refresh token expires in 7 days.
-func (ti *TokenIssuer) IssueSession(ctx context.Context, userID pgtype.UUID, email string) (accessToken, refreshToken string, err error) {
+func (ti *TokenIssuer) IssueSession(ctx context.Context, userID pgtype.UUID, email string, emailVerified bool) (accessToken, refreshToken string, err error) {
 	refreshToken, familyID, err := generateRefreshTokenAndFamily()
 	if err != nil {
 		return "", "", err
@@ -56,7 +56,7 @@ func (ti *TokenIssuer) IssueSession(ctx context.Context, userID pgtype.UUID, ema
 		return "", "", err
 	}
 
-	accessToken, err = auth.IssueAccessToken(ti.privateKey, ti.kid, sharedhttp.UUIDToString(userID), email)
+	accessToken, err = auth.IssueAccessToken(ti.privateKey, ti.kid, sharedhttp.UUIDToString(userID), email, emailVerified)
 	if err != nil {
 		return "", "", err
 	}

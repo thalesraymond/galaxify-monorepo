@@ -11,11 +11,23 @@ WHERE email = $1;
 SELECT * FROM users
 WHERE id = $1;
 
+-- name: GetUserByIDForUpdate :one
+SELECT * FROM users
+WHERE id = $1
+FOR UPDATE;
+
 -- name: UpdateUserUsername :one
 UPDATE users
 SET username = $1, updated_at = now()
 WHERE id = $2
 RETURNING *;
+
+-- name: MarkUserEmailVerified :execrows
+UPDATE users
+SET email_verified = true,
+    email_verified_at = COALESCE(email_verified_at, now()),
+    updated_at = now()
+WHERE id = $1 AND email = $2;
 
 -- name: DeleteUserByID :exec
 DELETE FROM users

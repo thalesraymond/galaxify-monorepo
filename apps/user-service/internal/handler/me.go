@@ -66,13 +66,7 @@ type meResponse = userResponse
 
 // userToMeResponse maps a database.User to the on-the-wire meResponse shape.
 func userToMeResponse(user database.User) meResponse {
-	return meResponse{
-		ID:        sharedhttp.UUIDToString(user.ID),
-		Email:     user.Email,
-		Username:  user.Username,
-		CreatedAt: formatTimestamp(user.CreatedAt.Time),
-		UpdatedAt: formatTimestamp(user.UpdatedAt.Time),
-	}
+	return userToResponse(user)
 }
 
 // GetMe returns the authenticated user's identity fields. Spec §3.4.

@@ -161,7 +161,7 @@ func TestRequireAuth_ValidToken(t *testing.T) {
 	}
 
 	// Issue token
-	tokenString, err := auth.IssueAccessToken(priv, "key-1", "user-123", "test@example.com")
+	tokenString, err := auth.IssueAccessToken(priv, "key-1", "user-123", "test@example.com", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestRequireAuth_ExpiredToken(t *testing.T) {
 	auth.AccessTokenLifetime = 0
 	defer func() { auth.AccessTokenLifetime = oldLifetime }()
 
-	tokenString, err := auth.IssueAccessToken(priv, "key-1", "user-123", "test@example.com")
+	tokenString, err := auth.IssueAccessToken(priv, "key-1", "user-123", "test@example.com", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestRequireAuth_UnknownKidForceRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tokenString, err := auth.IssueAccessToken(priv, "key-1", "user-123", "test@example.com")
+	tokenString, err := auth.IssueAccessToken(priv, "key-1", "user-123", "test@example.com", true)
 	if err != nil {
 		t.Fatal(err)
 	}
