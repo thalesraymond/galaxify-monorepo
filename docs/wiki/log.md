@@ -211,3 +211,20 @@ two-minute commit-to-broker-ack objective applies only under healthy,
 within-capacity conditions. The HTTP-triggered drain (ADR-0004) remains the
 delivered baseline until implementation ticket #334 ships; recovery evidence
 is #347, DLQ/replay #336, metrics #338.
+
+## [2026-12-17] implement | Bounded delayed consumer retries for #325
+
+[ADR-0018](../adr/0018-bounded-consumer-retries.md) records the implemented
+bounded delayed consumer retry design in `pkg/events` and service consumers:
+explicit `Retryable`/`NonRetryable`/`IsRetryable` classification seam with
+fail-closed defaults (transient PostgreSQL SQLSTATEs and `NewIdempotentHandler`
+tx lifecycle errors retryable; malformed JSON/UUIDs, `22xxx`/`23xxx` SQLSTATEs,
+unmarked domain errors, and unregistered routing keys dead-lettered immediately),
+per-service fixed-TTL wait queues (`<service>.retry`, `<service>.retry.tier.<1..N>`,
+`<service>.retry.wait.<1..N>`) with default `1s/5s/15s/60s/180s` schedule,
+publisher-confirmed retry handoff (`ConfirmedRetryPublisher` via
+`WithRetryChannelOpener` wired in `daily-service`, `ship-service`, and
+`expedition-service`), `ship-service` missing-Ship `pgx.ErrNoRows` wrapped as
+`events.Retryable`, and graceful-shutdown requeue without budget burn.
+Verified across unit tests, all 7 Go workspace modules, and real
+PostgreSQL + RabbitMQ integration tests (`TestBoundedConsumerRetriesIntegration`).

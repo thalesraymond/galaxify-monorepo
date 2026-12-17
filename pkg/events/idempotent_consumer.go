@@ -3,9 +3,11 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
@@ -40,25 +42,25 @@ func NewIdempotentHandler[T any](
 		var env Envelope
 		if err := json.Unmarshal(payload, &env); err != nil {
 			o.logger.Error("failed to unmarshal envelope", "event_type", eventType, "error", err)
-			return fmt.Errorf("unmarshal envelope: %w", err)
+			return NonRetryable(fmt.Errorf("unmarshal envelope: %w", err))
 		}
 
 		eventUUID, err := sharedhttp.ParseUUID(env.EventId)
 		if err != nil {
 			o.logger.Error("invalid event_id in envelope", "event_id", env.EventId, "event_type", eventType, "error", err)
-			return fmt.Errorf("invalid event_id %q: %w", env.EventId, err)
+			return NonRetryable(fmt.Errorf("invalid event_id %q: %w", env.EventId, err))
 		}
 
 		var data T
 		if err := json.Unmarshal(env.Payload, &data); err != nil {
 			o.logger.Error("failed to unmarshal payload", "event_id", env.EventId, "event_type", eventType, "error", err)
-			return fmt.Errorf("unmarshal payload: %w", err)
+			return NonRetryable(fmt.Errorf("unmarshal payload: %w", err))
 		}
 
 		tx, err := pool.Begin(ctx)
 		if err != nil {
 			o.logger.Error("failed to begin transaction", "event_id", env.EventId, "event_type", eventType, "error", err)
-			return fmt.Errorf("begin tx: %w", err)
+			return retryablePipelineErr("begin tx", err)
 		}
 		defer tx.Rollback(ctx)
 
@@ -66,7 +68,7 @@ func NewIdempotentHandler[T any](
 		rows, err := store.InsertProcessedEvent(ctx, eventUUID)
 		if err != nil {
 			o.logger.Error("failed to insert processed event", "event_id", env.EventId, "event_type", eventType, "error", err)
-			return fmt.Errorf("insert processed event: %w", err)
+			return retryablePipelineErr("insert processed event", err)
 		}
 
 		if rows == 0 {
@@ -82,10 +84,22 @@ func NewIdempotentHandler[T any](
 
 		if err := tx.Commit(ctx); err != nil {
 			o.logger.Error("failed to commit transaction", "event_id", env.EventId, "event_type", eventType, "error", err)
-			return fmt.Errorf("commit tx: %w", err)
+			return retryablePipelineErr("commit tx", err)
 		}
 
 		o.logger.Info("successfully processed event", "event_id", env.EventId, "event_type", eventType)
 		return nil
 	}
+}
+
+func retryablePipelineErr(op string, err error) error {
+	wrapped := fmt.Errorf("%s: %w", op, err)
+	if errors.Is(err, ErrNonRetryable) {
+		return wrapped
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && isNonRetryableSQLState(pgErr.Code) {
+		return wrapped
+	}
+	return Retryable(wrapped)
 }
