@@ -619,3 +619,83 @@ timestamps. Existing event-ID deduplication and transactional outbox semantics
 remain in force. The ADR specifies strict-newer cache application, legacy
 snapshot acknowledgment, validation failures, and the coordinated maintenance
 cutover; zero-downtime mixed-version operation is not required.
+
+---
+
+## Approved follow-up: Live Player Event Streaming (SSE) (#328)
+
+**Status: approved contract, not implemented.** Delivery belongs to follow-up
+tickets #340 (backend `apps/notification-service`) and #349 (frontend stream
+client).
+
+[ADR-0021](../adr/0021-authenticated-sse-player-notifications.md) defines the
+approved transport and security contract for one-way Player event streaming:
+
+### Service ownership and replica fan-out
+
+- **Stateless service:** `apps/notification-service` exposes
+  `GET /events/stream` (proxied at `/api/notifications/events/stream`) with no
+  database, independent ACA scale-to-zero / horizontal scaling, `WriteTimeout: 0`,
+  and `ReadHeaderTimeout: 10s`.
+- **Per-replica exclusive queues:** Each running replica declares a transient,
+  exclusive, auto-delete queue (`notifications.replica.<instance-id>`,
+  `durable=false, exclusive=true, autoDelete=true`, **no**
+  `x-dead-letter-exchange`) bound to `galaxify.events` for the notification
+  routing keys. Replicas receive every candidate event without sticky sessions,
+  without competing against durable domain-consumer queues, and without
+  polluting `galaxify.dead_letters`.
+
+### Authentication, expiry, and player isolation
+
+- **Handshake:** `sharedhttp.AuthHandshake.RequireAuth` validates
+  `Authorization: Bearer <access-jwt>` locally via EdDSA/JWKS (ADR-0003) before
+  writing `200 text/event-stream`. Pre-stream failures return the standard
+  ADR-0006 JSON envelope (`401 AUTH_MISSING_HEADER | AUTH_INVALID_TOKEN |
+  AUTH_MISSING_KID | AUTH_UNKNOWN_KID`, `500 AUTH_KEY_FETCH_FAILED`). Tokens must
+  never appear in URLs or query parameters.
+- **Player isolation:** `userID` is taken exclusively from verified JWT
+  `claims.Subject` (`sub`). Replicas index active streams by `userID` and
+  dispatch an event only when `event.UserID == stream.userID`, closing all
+  active streams for `userID` if `user.deleted` is observed.
+- **Stream expiry and residual validity:** The server binds each stream's
+  context to `claims.ExpiresAt.Time` (`≤ 15 min` per `auth.AccessTokenLifetime`),
+  optionally emits `event: stream.expired\ndata: {}\n\n`, and closes cleanly at
+  `exp`. Consistent with [`docs/specs/user-service.md`](./user-service.md) §9
+  (#332), stateless access JWTs retain up to their ≤ 15-minute residual
+  validity window on logout or password change; no token denylist or per-request
+  `user_db` lookup is introduced.
+
+### Wire contract and non-authoritative hints
+
+- **Response headers:** `200 OK`, `Content-Type: text/event-stream`,
+  `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`.
+- **Frames:** Advisory `retry: 3000\n\n` on open, `: keepalive\n\n` every **20
+  seconds** (below ACA Envoy's ~240s idle timeout), optional
+  `event: stream.expired\ndata: {}\n\n` at `exp`, and `event: player.changed`
+  for `daily.completed`, `daily.missed`, `ship.status_updated`,
+  `expedition.launched`, and `expedition.completed`:
+
+```text
+id: <event_id>
+event: player.changed
+data: {"event_id":"<uuid>","event_type":"ship.status_updated","occurred_at":"<rfc3339>","resource":"ship","entity_id":"<optional-uuid>"}
+
+```
+
+- **Non-authoritative payload:** `data` carries only hint metadata (`event_id`,
+  `event_type`, `occurred_at`, `resource`, optional `entity_id`)—never
+  balances, hull health, or reward amounts.
+
+### Slow-client backpressure, shutdown, and target latency
+
+- **Bounded per-client buffer:** Each connection owns a bounded outbound channel
+  (initial default: **16 events**). RabbitMQ fan-out dispatch is strictly
+  non-blocking (`select { case ch <- evt: default: closeSlowClient() }`). On
+  buffer overflow or write deadline exceeded, the server closes that slow
+  client's stream so it reconnects with jittered backoff and refetches.
+- **Shutdown:** On `SIGTERM`, drain active streams within a short grace window
+  (5s) and close cleanly.
+- **Target latency:** `< 1s p95` from broker publish to browser SSE under
+  healthy conditions; end-to-end commit-to-browser latency is bounded upstream by
+  outbox drain behavior (sub-second under HTTP-triggered/active-worker drains;
+  up to ADR-0016's 2-minute objective for scheduled-only outbox drains).

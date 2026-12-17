@@ -28,6 +28,13 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
 
 ## Decisions
 
+- [Authenticated SSE player notifications (ADR-0021)](../adr/0021-authenticated-sse-player-notifications.md) —
+  On 2026-12-17, #328 approved `fetch()`-based SSE over HTTP hosted on a
+  dedicated stateless `apps/notification-service` (`GET /events/stream`), with
+  per-replica exclusive auto-delete RabbitMQ queues, non-authoritative
+  `player.changed` hints, refetch-on-reconnect, bounded slow-client buffers,
+  and silent fallback to `DownstreamReconciliation`; approved contract, not
+  implemented (deferred to #340 and #349).
 - [Scheduled outbox relay (ADR-0016)](../adr/0016-scheduled-outbox-relay.md) —
   On 2026-11-16, #322 approved four per-database ACA scheduled Jobs draining
   each service outbox every minute through the shared drainer seam, with
