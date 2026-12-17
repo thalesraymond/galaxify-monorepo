@@ -18,13 +18,12 @@ import {
 } from '@/shared/ui'
 
 import {
-  currentExpeditionQueryKey,
   expeditionQuoteQueryKeyFor,
   getExpeditionQuote,
   launchExpedition,
-  type CurrentExpedition,
   type ExpeditionQuote,
 } from '../api/expeditionApi'
+import { currentExpeditionQueryKey, type CurrentExpedition } from '../api/useCurrentExpedition'
 import { registerLaunchDeduction } from '../lib/launchDeductionObservation'
 import { formatAbsoluteTime, formatPercentChance, formatResolveWindow } from './format'
 import styles from './launchForm.module.css'

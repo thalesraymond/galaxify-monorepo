@@ -4,17 +4,14 @@ import { getShip, shipQueryKey } from '@/features/ship'
 import { useApiTransport } from '@/shared/api/TransportContext'
 import { useDownstreamObservation } from '@/shared/reconciliation'
 
-import { currentExpeditionQueryKey, getCurrentExpedition } from '../api/expeditionApi'
+import { useCurrentExpedition } from '../api/useCurrentExpedition'
 import { launchDeductionKey } from '../lib/launchDeductionObservation'
 import { MaterialsBalance } from './MaterialsBalance'
 
 // Bounded Ship deduction reconciliation after a launch (§3.4).
 export function LaunchDeductionSync() {
   const transport = useApiTransport()
-  const current = useQuery({
-    queryKey: currentExpeditionQueryKey,
-    queryFn: ({ signal }) => getCurrentExpedition(transport, signal),
-  }).data
+  const current = useCurrentExpedition('identity-only').data
   const ship = useQuery({
     queryKey: shipQueryKey,
     queryFn: ({ signal }) => getShip(transport, signal),

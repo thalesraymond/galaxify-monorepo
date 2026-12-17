@@ -1,34 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 
 import { getShip, shipQueryKey } from '@/features/ship'
 import { useApiTransport } from '@/shared/api/TransportContext'
-import { useDownstreamSession } from '@/shared/reconciliation'
 import { Skeleton, UnavailableState } from '@/shared/ui'
 
-import {
-  currentExpeditionQueryKey,
-  getCurrentExpedition,
-  type CurrentExpedition,
-  type Expedition,
-} from '../api/expeditionApi'
-import { registerExpeditionReward } from '../lib/expeditionRewardObservation'
+import type { Expedition } from '../api/expeditionApi'
+import { useCurrentExpedition, type CurrentExpedition } from '../api/useCurrentExpedition'
 import { PendingExpeditionRewards } from './ExpeditionRewardSync'
 import { ExpeditionProgress } from './ExpeditionProgress'
 import { LaunchForm } from './LaunchForm'
-import { boundedResolvePollMs } from './polling'
 import { PreparingPanel, ResultPanel } from './ResultPanel'
 import { StaleNotice } from './StaleNotice'
 import styles from './overview.module.css'
-
-/** Bounded current-Expedition poll: stops once there is no in-flight Expedition. */
-function currentPollInterval(data: CurrentExpedition | undefined): number | false {
-  if (data?.kind !== 'current' || data.expedition.status !== 'IN_FLIGHT') {
-    return false
-  }
-  return boundedResolvePollMs(data.expedition.resolve_at)
-}
 
 /**
  * `/expeditions` — mutually exclusive launch vs in-flight state driven by the
@@ -36,14 +21,8 @@ function currentPollInterval(data: CurrentExpedition | undefined): number | fals
  * and at resolution (§5.6, §3.4) and stale-refresh labeling (§3.2).
  */
 export function ExpeditionOverview() {
-  const session = useDownstreamSession()
   const transport = useApiTransport()
-  const queryClient = useQueryClient()
-  const currentQuery = useQuery({
-    queryKey: currentExpeditionQueryKey,
-    queryFn: ({ signal }) => getCurrentExpedition(transport, signal),
-    refetchInterval: (query) => currentPollInterval(query.state.data),
-  })
+  const currentQuery = useCurrentExpedition('live-overview')
   const shipQuery = useQuery({
     queryKey: shipQueryKey,
     queryFn: ({ signal }) => getShip(transport, signal),
@@ -69,12 +48,6 @@ export function ExpeditionOverview() {
       setResolved(prev.expedition)
     }
   }, [currentQuery.data, shipQuery.data])
-
-  useEffect(() => {
-    if (session.isCurrent() && currentQuery.data?.kind === 'current') {
-      registerExpeditionReward(currentQuery.data.expedition, queryClient, transport)
-    }
-  }, [currentQuery.data, queryClient, transport, session])
 
   const currentStale = currentQuery.isRefetchError
 

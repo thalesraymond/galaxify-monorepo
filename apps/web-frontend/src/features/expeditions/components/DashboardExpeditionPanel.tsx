@@ -1,13 +1,9 @@
-import { useEffect, useId } from 'react'
+import { useId } from 'react'
 import { Link } from 'react-router'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { useApiTransport } from '@/shared/api/TransportContext'
-import { useDownstreamSession } from '@/shared/reconciliation'
 import { ContentSurface, Skeleton, UnavailableState } from '@/shared/ui'
 
-import { currentExpeditionQueryKey, getCurrentExpedition } from '../api/expeditionApi'
-import { registerExpeditionReward } from '../lib/expeditionRewardObservation'
+import { useCurrentExpedition } from '../api/useCurrentExpedition'
 import { PendingExpeditionRewards } from './ExpeditionRewardSync'
 import { ExpeditionProgress } from './ExpeditionProgress'
 import { PreparingPanel } from './ResultPanel'
@@ -28,22 +24,9 @@ export function DashboardExpeditionPanel({
   showRewardSync?: boolean
 } = {}) {
   const rewardSync = showRewardSync ? <PendingExpeditionRewards /> : null
-  const session = useDownstreamSession()
-  const transport = useApiTransport()
-  const queryClient = useQueryClient()
   const headingId = useId()
-  const currentQuery = useQuery({
-    queryKey: currentExpeditionQueryKey,
-    queryFn: ({ signal }) => getCurrentExpedition(transport, signal),
-    retry: false,
-  })
+  const currentQuery = useCurrentExpedition('summary')
   const currentStale = currentQuery.isRefetchError
-
-  useEffect(() => {
-    if (session.isCurrent() && currentQuery.data?.kind === 'current') {
-      registerExpeditionReward(currentQuery.data.expedition, queryClient, transport)
-    }
-  }, [currentQuery.data, queryClient, transport, session])
 
   if (currentQuery.isPending) {
     return (
