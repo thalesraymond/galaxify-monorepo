@@ -2,6 +2,7 @@ package consumer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +29,9 @@ func HandleDailyMissed(
 		HullHealth: int32(data.DamageAmount),
 	})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return events.Retryable(fmt.Errorf("apply damage (ship not provisioned yet): %w", err))
+		}
 		return fmt.Errorf("apply damage: %w", err)
 	}
 

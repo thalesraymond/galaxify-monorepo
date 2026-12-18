@@ -196,6 +196,33 @@ These reconciliation rules are frontend-only. They preserve the existing
 backend contracts and deliberate event-consumer behavior; no backend contract
 changes.
 
+#### Approved follow-up: Live Player Event Streaming (SSE) (#328)
+
+**Status: approved contract, not implemented.** Delivery belongs to #349 (with
+backend `apps/notification-service` in #340) per
+[ADR-0021](../adr/0021-authenticated-sse-player-notifications.md).
+
+- **Transport:** Consume `GET /api/notifications/events/stream` via `fetch()` +
+  `ReadableStream` + `AbortController` with `Authorization: Bearer <token>` and
+  `Accept: text/event-stream` (never native `EventSource`, never tokens in
+  URLs).
+- **Non-authoritative acceleration:** `player.changed` hints carry only
+  metadata (`event_id`, `event_type`, `occurred_at`, `resource`, optional
+  `entity_id`). Incoming hints wake matching `DownstreamReconciliation`
+  observations / invalidate visible active queries to trigger authoritative
+  `GET` reads; the frontend never applies balances, hull health, or rewards from
+  SSE payloads.
+- **Refetch-on-reconnect and visibility/offline pause:** Close and pause the
+  stream whenever the tab is hidden, offline, or the session is not
+  `authenticated`. On every connect or reconnect (mount, visibility/online
+  return, token rotation, or error recovery), invalidate/refetch visible active
+  queries rather than relying on server-side replay. Reconnect errors use
+  bounded exponential backoff with full jitter (`1s, 2s, 4s, 8s, ...` capped at
+  `30s`).
+- **Silent fallback:** When SSE is unavailable, disconnected, or misses an
+  event, `DownstreamReconciliation` (`1/2/4/8s` active-time schedule,
+  `SessionGuard`, and the Balance Gate) continues operating unchanged.
+
 ## 4. Session lifecycle
 
 Expose four session states: `bootstrapping`, `authenticated`, `anonymous`, and
@@ -240,6 +267,15 @@ response. If revocation cannot be confirmed, local logout still completes and
 the UI describes server revocation truthfully. Account deletion requires the
 current password; success purges state and routes to signup without a separate
 logout call.
+
+Under [ADR-0021](../adr/0021-authenticated-sse-player-notifications.md) (#328,
+**approved contract, not implemented**), the SSE stream follows `SessionManager`
+lifecycle: proactive rotation (~60s before `exp` when visible and recently
+active) aborts the old stream and reconnects with the fresh Bearer token; `401
+AUTH_INVALID_TOKEN` runs `SessionManager`'s single refresh-and-retry (never
+reconnecting on terminal failure); and logout, session replacement, or cross-tab
+`BroadcastChannel`/`storage` clearing immediately aborts the active `fetch()`
+`AbortController` and clears stream state.
 
 ## 5. Screen requirements
 
@@ -394,6 +430,10 @@ The browser calls relative URLs only:
 | `/api/daily` | Daily Service, default `localhost:8082` |
 | `/api/ship` | Ship Service, default `localhost:8083` |
 | `/api/expedition` | Expedition Service, default `localhost:8084` |
+
+*(Approved follow-up under [ADR-0021](../adr/0021-authenticated-sse-player-notifications.md),
+not implemented — deferred to #340/#349: `/api/notifications` → Notification
+Service for `GET /events/stream`.)*
 
 Vite rewrites prefixes in real mode. Feature code never knows ports or origins.
 Do not add a backend-for-frontend.

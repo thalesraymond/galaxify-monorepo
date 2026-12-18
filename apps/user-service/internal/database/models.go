@@ -8,6 +8,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type EmailVerificationToken struct {
+	ID         int64
+	UserID     pgtype.UUID
+	Email      string
+	TokenHash  string
+	ExpiresAt  pgtype.Timestamptz
+	ConsumedAt pgtype.Timestamptz
+	RevokedAt  pgtype.Timestamptz
+	CreatedAt  pgtype.Timestamptz
+}
+
 type JwtKey struct {
 	Kid         string
 	PrivateKey  []byte
@@ -45,10 +56,12 @@ type RefreshToken struct {
 }
 
 type User struct {
-	ID           pgtype.UUID
-	Email        string
-	Username     string
-	PasswordHash string
-	CreatedAt    pgtype.Timestamptz
-	UpdatedAt    pgtype.Timestamptz
+	ID              pgtype.UUID
+	Email           string
+	Username        string
+	PasswordHash    string
+	CreatedAt       pgtype.Timestamptz
+	UpdatedAt       pgtype.Timestamptz
+	EmailVerified   bool
+	EmailVerifiedAt pgtype.Timestamptz
 }

@@ -56,7 +56,7 @@ func TestIssueSession(t *testing.T) {
 	}
 
 	issuer := newTestTokenIssuer(t, store)
-	accessToken, refreshToken, err := issuer.IssueSession(context.Background(), userID, "user@example.com")
+	accessToken, refreshToken, err := issuer.IssueSession(context.Background(), userID, "user@example.com", false)
 	if err != nil {
 		t.Fatalf("issue session: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestIssueSessionAccessTokenIsValid(t *testing.T) {
 	}
 
 	issuer := newTestTokenIssuer(t, store)
-	accessToken, _, err := issuer.IssueSession(context.Background(), userID, "user@example.com")
+	accessToken, _, err := issuer.IssueSession(context.Background(), userID, "user@example.com", true)
 	if err != nil {
 		t.Fatalf("issue session: %v", err)
 	}
@@ -89,6 +89,9 @@ func TestIssueSessionAccessTokenIsValid(t *testing.T) {
 	claims, err := auth.VerifyAccessToken(priv.Public(), accessToken)
 	if err != nil {
 		t.Fatalf("verify access token: %v", err)
+	}
+	if !claims.EmailVerified {
+		t.Errorf("email_verified claim = %v, want true", claims.EmailVerified)
 	}
 	if claims.Subject != uuid.UUID(userID.Bytes).String() {
 		t.Errorf("subject = %q, want %q", claims.Subject, uuid.UUID(userID.Bytes).String())

@@ -211,13 +211,13 @@ func TestPhase1JwtKeysMigration_Postgres(t *testing.T) {
 	ctx := context.Background()
 	preDir := t.TempDir()
 
-	// Copy pre-008 migrations into a temp schema dir.
+	// Copy pre-009 migrations into a temp schema dir.
 	entries, err := os.ReadDir("../../sql/schema")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "008_") {
+		if strings.HasPrefix(e.Name(), "009_") {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join("../../sql/schema", e.Name()))
@@ -248,13 +248,13 @@ func TestPhase1JwtKeysMigration_Postgres(t *testing.T) {
 		t.Fatalf("seed phase1 keys: %v", err)
 	}
 
-	raw008, err := os.ReadFile("../../sql/schema/008_jwt_keys_rotation.sql")
+	raw009, err := os.ReadFile("../../sql/schema/009_jwt_keys_rotation.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	upSQL := strings.Split(strings.TrimPrefix(string(raw008), "-- +goose Up"), "-- +goose Down")[0]
+	upSQL := strings.Split(strings.TrimPrefix(string(raw009), "-- +goose Up"), "-- +goose Down")[0]
 	if _, err := pool.Exec(ctx, upSQL); err != nil {
-		t.Fatalf("apply 008 migration: %v", err)
+		t.Fatalf("apply 009 migration: %v", err)
 	}
 
 	var oldStatus string

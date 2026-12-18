@@ -18,6 +18,7 @@ live GitHub issue backlog.
 - **Daily**: A recurring task a Player schedules and either completes or misses; its outcome changes the Player's Ship resources or hull condition.
 - **Current Dailies**: A Player's active recurring **Dailies** for a selected date, including pending and completed occurrences. Daily History records past outcomes, even after a recurrence is deleted.
 - **Ship**: The Player's persistent game asset, defined by its hull condition and material inventory.
+- **Ship Level**: A Player's **Ship** progression tier (`1` to `5`, default `1`), increased strictly by `+1` via `POST /ships/upgrade` using materials (`50 * 2^(level - 1)`). Each level above `1` grants a `+5%` multiplicative **Expedition** success-chance bonus (`1.00x` to `1.20x`, total `success_chance` capped at `0.95`). *(Approved contract in ADR-0023, not yet implemented.)*
 - **Expedition**: A venture a Player launches by investing Ship materials, then tracks until it resolves as a success or failure.
 - **Current Expedition**: The single **Expedition** a **Player**'s **Ship** is currently committed to, either in flight or awaiting a read of its result, distinct from Expedition History.
 - **Dead Letter Exchange (DLX)**: A global fanout exchange (`galaxify.dlx`) and queue (`galaxify.dead_letters`) that collects messages that permanently failed processing in any service — immediately on non-retryable contract or domain rejections, or after exhausting bounded delayed retries for transient failures.

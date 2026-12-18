@@ -81,6 +81,8 @@ paths:
           $ref: "#/components/responses/Conflict"
         "422":
           $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
         default:
@@ -182,6 +184,46 @@ paths:
               $ref: "#/components/headers/XRequestId"
         "422":
           $ref: "#/components/responses/ValidationFailed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /auth/email-verification/confirm:
+    post:
+      operationId: userConfirmEmailVerification
+      summary: Confirm email ownership using a single-use verification token.
+      tags: [auth]
+      x-implementation-status: implemented
+      x-ticket: "#331"
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmEmailVerificationRequest"
+      responses:
+        "200":
+          description: Email ownership verified.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfirmEmailVerificationResponse"
+        "400":
+          $ref: "#/components/responses/TokenInvalid"
+        "409":
+          $ref: "#/components/responses/TokenReused"
+        "410":
+          $ref: "#/components/responses/TokenExpired"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
         default:
@@ -304,6 +346,43 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /users/me/email-verification:
+    post:
+      operationId: userResendEmailVerification
+      summary: Issue and send a new email verification challenge for the authenticated Player.
+      tags: [users]
+      x-implementation-status: implemented
+      x-ticket: "#331"
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "202":
+          description: Verification email queued for delivery.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResendEmailVerificationResponse"
+        "204":
+          description: Email is already verified.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/EmailDeliveryUnavailable"
+        default:
+          $ref: "#/components/responses/Error"
+
   /users/me/password:
     post:
       operationId: userChangePassword
@@ -364,6 +443,11 @@ components:
       schema:
         type: string
         format: uuid
+    RetryAfter:
+      description: Seconds until the client may retry after rate limiting.
+      schema:
+        type: integer
+        minimum: 1
 
   schemas:
     HealthResponse:
@@ -457,7 +541,7 @@ components:
 
     UserResponse:
       type: object
-      required: [id, email, username, created_at, updated_at]
+      required: [id, email, username, email_verified, email_verified_at, created_at, updated_at]
       additionalProperties: false
       properties:
         id:
@@ -468,6 +552,12 @@ components:
           format: email
         username:
           type: string
+        email_verified:
+          type: boolean
+        email_verified_at:
+          type: [string, "null"]
+          format: date-time
+          description: RFC3339 timestamp when verified, or null when unverified.
         created_at:
           type: string
           format: date-time
@@ -476,6 +566,32 @@ components:
           type: string
           format: date-time
           description: RFC3339 timestamp.
+
+    ResendEmailVerificationResponse:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [sent]
+
+    ConfirmEmailVerificationRequest:
+      type: object
+      required: [token]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+          minLength: 1
+
+    ConfirmEmailVerificationResponse:
+      type: object
+      required: [email_verified]
+      additionalProperties: false
+      properties:
+        email_verified:
+          type: boolean
 
     AuthSessionResponse:
       type: object
@@ -617,6 +733,67 @@ components:
         Refresh-token infrastructure is temporarily unavailable. The presented
         refresh token was not consumed; retry with the same token. Code
         AUTH_SERVICE_UNAVAILABLE.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    TokenInvalid:
+      description: >-
+        Verification token is invalid, revoked, or bound to a different email.
+        Code USER_VERIFICATION_TOKEN_INVALID.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    TokenReused:
+      description: >-
+        Verification token was already consumed. Code
+        USER_VERIFICATION_TOKEN_REUSED.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    TokenExpired:
+      description: >-
+        Verification token has expired. Code USER_VERIFICATION_TOKEN_EXPIRED.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    RateLimited:
+      description: >-
+        Too many requests. Codes: USER_RATE_LIMITED,
+        USER_VERIFICATION_RATE_LIMITED.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    EmailDeliveryUnavailable:
+      description: >-
+        Email delivery provider is temporarily unavailable. Code
+        USER_EMAIL_DELIVERY_UNAVAILABLE.
       headers:
         X-Request-Id:
           $ref: "#/components/headers/XRequestId"

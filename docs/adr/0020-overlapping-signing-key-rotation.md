@@ -18,7 +18,7 @@ The Phase-1 authentication baseline ([ADR-0003](0003-asymmetric-jwt-eddsa-with-j
 
 ### 1. Database-backed key lifecycle (`jwt_keys`)
 
-Track explicit lifecycle states on `jwt_keys` (migration `008_jwt_keys_rotation.sql`):
+Track explicit lifecycle states on `jwt_keys` (migration `009_jwt_keys_rotation.sql`):
 
 - **`ACTIVE`**: the single key currently used to sign new access JWTs and published in JWKS. A partial unique index (`jwt_keys_single_active_idx` on `(status) WHERE status = 'ACTIVE'`) enforces at most one `ACTIVE` row at a time, guaranteeing concurrent cold-start replicas converge on a single `ACTIVE` key via `ON CONFLICT (status) WHERE status = 'ACTIVE' DO NOTHING`.
 - **`VERIFY_ONLY`**: a rotated-out key retained for verification until `verify_until`, published in JWKS while `verify_until > now()`.

@@ -43,8 +43,22 @@ export const zUserResponse = z.object({
     id: z.uuid(),
     email: z.email(),
     username: z.string(),
+    email_verified: z.boolean(),
+    email_verified_at: z.iso.datetime().nullable(),
     created_at: z.iso.datetime(),
     updated_at: z.iso.datetime()
+});
+
+export const zResendEmailVerificationResponse = z.object({
+    status: z.enum(['sent'])
+});
+
+export const zConfirmEmailVerificationRequest = z.object({
+    token: z.string().min(1)
+});
+
+export const zConfirmEmailVerificationResponse = z.object({
+    email_verified: z.boolean()
 });
 
 export const zAuthSessionResponse = z.object({
@@ -141,6 +155,17 @@ export const zUserLogoutHeaders = z.object({
  */
 export const zUserLogoutResponse = z.void();
 
+export const zUserConfirmEmailVerificationBody = zConfirmEmailVerificationRequest;
+
+export const zUserConfirmEmailVerificationHeaders = z.object({
+    'X-Request-Id': z.uuid().optional()
+});
+
+/**
+ * Email ownership verified.
+ */
+export const zUserConfirmEmailVerificationResponse = zConfirmEmailVerificationResponse;
+
 /**
  * JWKS document containing the active key and any non-expired verification-only keys.
  */
@@ -176,6 +201,15 @@ export const zUserUpdateMeHeaders = z.object({
  * The updated Player.
  */
 export const zUserUpdateMeResponse = zUserResponse;
+
+export const zUserResendEmailVerificationHeaders = z.object({
+    'X-Request-Id': z.uuid().optional()
+});
+
+export const zUserResendEmailVerificationResponse = z.union([
+    zResendEmailVerificationResponse,
+    z.void()
+]);
 
 export const zUserChangePasswordBody = zChangePasswordRequest;
 
