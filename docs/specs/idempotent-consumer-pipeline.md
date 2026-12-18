@@ -1,6 +1,6 @@
 # Specification: Idempotent Consumer Pipeline
 
-This specification defines the contract, interfaces, lifecycle, and testing strategy for the **Idempotent Consumer Pipeline** in `pkg/events`. It is governed by [ADR-0010](../adr/0010-idempotent-consumer-pipeline.md) and cross-cuts all event-consuming services in the Galaxify monorepo (`daily-service`, `ship-service`, `expedition-service`).
+This specification defines the contract, interfaces, lifecycle, and testing strategy for the **Idempotent Consumer Pipeline** in `pkg/events`. It is governed by [ADR-0010](../adr/0010-idempotent-consumer-pipeline.md) and [ADR-0018](../adr/0018-bounded-consumer-retries.md), and cross-cuts all event-consuming services in the Galaxify monorepo (`daily-service`, `ship-service`, `expedition-service`).
 
 ---
 
@@ -116,18 +116,19 @@ This plugs directly into `subscriber.On(eventType, handler)` with zero changes r
    - Deserialize `events.Envelope` from `payload []byte`.
    - Parse `env.EventId` into `pgtype.UUID`.
    - Deserialize typed payload `T` from `env.Payload`.
-   - *Failure Mode*: If either JSON deserialization or UUID parsing fails, log a descriptive error and return immediately. RabbitMQ rejects the message with `requeue=false`, routing it directly to `galaxify.dlx` (ADR-0009).
+   - *Failure Mode*: If either JSON deserialization or UUID parsing fails, log a descriptive error and return `NonRetryable(...)`. `Subscriber` rejects the message with `requeue=false`, routing it directly to `galaxify.dlx` without consuming retry budget (ADR-0009, ADR-0018).
 2. **Transaction Acquisition**:
-   - Acquire a new transaction: `tx, err := pool.Begin(ctx)`. Defers `tx.Rollback(ctx)`.
+   - Acquire a new transaction: `tx, err := pool.Begin(ctx)`. Defers `tx.Rollback(ctx)`. Failure is wrapped with `Retryable(...)` (unless `ErrNonRetryable` or `22xxx`/`23xxx` `PgError`).
 3. **Idempotency Deduplication**:
    - Instantiate store: `store := storeFactory(tx)`.
    - Call `rows, err := store.InsertProcessedEvent(ctx, eventID)`.
-   - If `rows == 0`, the event has already been committed by a prior delivery. Log an informational skip message, roll back the transaction (no-op since no mutation occurred), and return `nil`. RabbitMQ acknowledges (`Ack`) the message.
+   - If `rows == 0`, the event has already been committed by a prior delivery (initial or retry). Log an informational skip message, roll back the transaction (no-op since no mutation occurred), and return `nil`. RabbitMQ acknowledges (`Ack`) the message.
+   - Infrastructure errors from `InsertProcessedEvent` are wrapped with `Retryable(...)` (unless `22xxx`/`23xxx` `PgError` or `ErrNonRetryable`).
 4. **Domain Execution**:
    - Invoke `handler(ctx, tx, env, data)`.
-   - If `handler` returns an error, allow the deferred `tx.Rollback(ctx)` to execute and return the error. RabbitMQ Nacks the message to `galaxify.dlx`.
+   - If `handler` returns an error, allow the deferred `tx.Rollback(ctx)` to execute and return the wrapped error preserving its classification (`events.Retryable(...)` for transient/missing-provisioning failures such as `pgx.ErrNoRows` on `ships` updates, or fail-closed non-retryable for unmarked domain/constraint errors). `Subscriber` routes retryable errors within budget to `<service>.retry.tier.<k>` and non-retryable or exhausted errors to `galaxify.dlx`.
 5. **Commit**:
-   - Commit the transaction: `tx.Commit(ctx)`.
+   - Commit the transaction: `tx.Commit(ctx)`. Commit failures are wrapped with `Retryable(...)` (unless `22xxx`/`23xxx` `PgError` or `ErrNonRetryable`).
    - Return `nil`. RabbitMQ Acks the message.
 
 ---

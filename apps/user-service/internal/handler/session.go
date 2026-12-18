@@ -74,20 +74,14 @@ func (h *SessionHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, err := h.tokenIssuer.IssueAccessTokenAt(res.User.ID, res.User.Email, res.IssuedAt)
+	accessToken, err := h.tokenIssuer.IssueAccessTokenAt(res.User.ID, res.User.Email, res.User.EmailVerified, res.IssuedAt)
 	if err != nil {
 		sharedhttp.WriteInternal(w, r, err, h.logger)
 		return
 	}
 
 	sharedhttp.WriteJSON(w, http.StatusOK, authSessionResponse{
-		User: userResponse{
-			ID:        sharedhttp.UUIDToString(res.User.ID),
-			Email:     res.User.Email,
-			Username:  res.User.Username,
-			CreatedAt: formatTimestamp(res.User.CreatedAt.Time),
-			UpdatedAt: formatTimestamp(res.User.UpdatedAt.Time),
-		},
+		User:         userToResponse(res.User),
 		AccessToken:  accessToken,
 		RefreshToken: res.RefreshToken,
 	})
@@ -143,7 +137,7 @@ func (h *SessionHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, err := h.tokenIssuer.IssueAccessTokenAt(pgtype.UUID{Bytes: rotation.UserID, Valid: true}, rotation.Email, rotation.IssuedAt)
+	accessToken, err := h.tokenIssuer.IssueAccessTokenAt(pgtype.UUID{Bytes: rotation.UserID, Valid: true}, rotation.Email, rotation.EmailVerified, rotation.IssuedAt)
 	if err != nil {
 		sharedhttp.WriteInternal(w, r, err, h.logger)
 		return

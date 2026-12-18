@@ -2,6 +2,7 @@ package consumer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +29,9 @@ func HandleExpeditionLaunched(
 		UserID:           userID,
 	})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return events.Retryable(fmt.Errorf("deduct materials (ship not provisioned yet): %w", err))
+		}
 		return fmt.Errorf("deduct materials: %w", err)
 	}
 

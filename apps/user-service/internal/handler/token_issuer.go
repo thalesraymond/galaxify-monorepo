@@ -40,7 +40,7 @@ func NewTokenIssuer(privateKey ed25519.PrivateKey, kid string, store refreshToke
 
 // IssueSession creates a new refresh token family and a signed access token for
 // the given user. The refresh token expires in 7 days.
-func (ti *TokenIssuer) IssueSession(ctx context.Context, userID pgtype.UUID, email string) (accessToken, refreshToken string, err error) {
+func (ti *TokenIssuer) IssueSession(ctx context.Context, userID pgtype.UUID, email string, emailVerified bool) (accessToken, refreshToken string, err error) {
 	refreshToken, familyID, err := generateRefreshTokenAndFamily()
 	if err != nil {
 		return "", "", err
@@ -56,7 +56,7 @@ func (ti *TokenIssuer) IssueSession(ctx context.Context, userID pgtype.UUID, ema
 		return "", "", err
 	}
 
-	accessToken, err = auth.IssueAccessToken(ti.privateKey, ti.kid, sharedhttp.UUIDToString(userID), email)
+	accessToken, err = auth.IssueAccessToken(ti.privateKey, ti.kid, sharedhttp.UUIDToString(userID), email, emailVerified)
 	if err != nil {
 		return "", "", err
 	}
@@ -66,11 +66,11 @@ func (ti *TokenIssuer) IssueSession(ctx context.Context, userID pgtype.UUID, ema
 
 // IssueAccessTokenAt mints a signed access token anchored to issuedAt (falling
 // back to time.Now() if issuedAt is zero).
-func (ti *TokenIssuer) IssueAccessTokenAt(userID pgtype.UUID, email string, issuedAt time.Time) (string, error) {
+func (ti *TokenIssuer) IssueAccessTokenAt(userID pgtype.UUID, email string, emailVerified bool, issuedAt time.Time) (string, error) {
 	if issuedAt.IsZero() {
 		issuedAt = time.Now()
 	}
-	return auth.IssueAccessTokenAt(ti.privateKey, ti.kid, sharedhttp.UUIDToString(userID), email, issuedAt)
+	return auth.IssueAccessTokenAt(ti.privateKey, ti.kid, sharedhttp.UUIDToString(userID), email, emailVerified, issuedAt)
 }
 
 // generateRefreshTokenAndFamily creates a new opaque refresh token and the

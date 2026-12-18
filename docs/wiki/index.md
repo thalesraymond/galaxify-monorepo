@@ -28,6 +28,13 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
 
 ## Decisions
 
+- [Ship progression, upgrade costs, and zero-hull recovery (ADR-0023)](../adr/0023-ship-progression-and-zero-hull-recovery.md) —
+  On 2026-12-17, #330 approved direct-spend Ship levels `1..5` (`50 *
+  2^(level - 1)` cost curve, `+5%` multiplicative Expedition success bonus per
+  level above 1, `0.95` cap), budgeted stop-at-full-hull `[3..8]` repairs
+  (#342), and zero-hull recovery (`EXPEDITION_HULL_ZERO` pre-check blocker,
+  Dailies/repairs/upgrades allowed at `0` hull); approved contract, not
+  implemented.
 - [Safe Orbit, streaks, and consistency (ADR-0022)](../adr/0022-safe-orbit-streaks-and-consistency.md) —
   On 2026-12-17, #329 approved account-wide Safe Orbit pause intervals
   (`[starts_at, ends_at)`, `SKIPPED` history outcome, no `daily.missed`
@@ -36,6 +43,13 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
   over rolling 7- and 30-day windows); approved contract, not implemented. The
   Phase 1 baseline without pauses, streaks, or consistency remains in effect
   until #341, #350, and #351 ship.
+- [Authenticated SSE player notifications (ADR-0021)](../adr/0021-authenticated-sse-player-notifications.md) —
+  On 2026-12-17, #328 approved `fetch()`-based SSE over HTTP hosted on a
+  dedicated stateless `apps/notification-service` (`GET /events/stream`), with
+  per-replica exclusive auto-delete RabbitMQ queues, non-authoritative
+  `player.changed` hints, refetch-on-reconnect, bounded slow-client buffers,
+  and silent fallback to `DownstreamReconciliation`; approved contract, not
+  implemented (deferred to #340 and #349).
 - [Distributed trace context propagation (ADR-0019)](../adr/0019-distributed-trace-context-propagation.md) —
   On 2026-12-17, #326 implemented W3C `traceparent`/`tracestate` propagation
   across `pkg/telemetry`, `pkg/sharedhttp` (`TracingMiddleware`, `NewSlogHandler`),
@@ -43,6 +57,14 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
   + `outbox.drain` Span Links), and RabbitMQ `Publisher`/`Subscriber` (with
   sibling retry spans and `x-prior-span-context` links), plus Jaeger in
   `docker-compose.yml`.
+- [Bounded delayed consumer retries (ADR-0018)](../adr/0018-bounded-consumer-retries.md) —
+  On 2026-12-17, #325 implemented classified, bounded delayed consumer retries
+  in `pkg/events` (`Retryable`/`NonRetryable`/`IsRetryable`, fail-closed
+  defaults, `1s/5s/15s/60s/180s` schedule) using per-service fixed-TTL
+  RabbitMQ wait queues (`<service>.retry`, `<service>.retry.tier.<k>`,
+  `<service>.retry.wait.<k>`), publisher-confirmed retry handoff
+  (`WithRetryChannelOpener`), `ship-service` missing-provisioning `ErrNoRows`
+  classification, and dead-lettering of unregistered routing keys.
 - [Scheduled outbox relay (ADR-0016)](../adr/0016-scheduled-outbox-relay.md) —
   On 2026-11-16, #322 approved four per-database ACA scheduled Jobs draining
   each service outbox every minute through the shared drainer seam, with

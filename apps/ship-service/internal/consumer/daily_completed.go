@@ -3,6 +3,7 @@ package consumer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -34,6 +35,9 @@ func HandleDailyCompleted(
 		MaterialsBalance: int32(data.RewardMaterials),
 	})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return events.Retryable(fmt.Errorf("add materials (ship not provisioned yet): %w", err))
+		}
 		return fmt.Errorf("add materials: %w", err)
 	}
 

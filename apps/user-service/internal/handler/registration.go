@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/ratelimit"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
@@ -34,11 +35,18 @@ type RegistrationStore interface {
 	InsertOutbox(ctx context.Context, arg database.InsertOutboxParams) error
 }
 
+// SignupVerifier issues an initial email verification challenge after signup.
+type SignupVerifier interface {
+	IssueForSignup(ctx context.Context, userID pgtype.UUID, email, username string) error
+}
+
 // RegistrationHandler handles user registration.
 type RegistrationHandler struct {
 	txStarter    events.TxStarter
 	storeFactory func(tx pgx.Tx) RegistrationStore
 	tokenIssuer  *TokenIssuer
+	verifier     SignupVerifier
+	rateLimiter  *ratelimit.IPLimiter
 	logger       *slog.Logger
 }
 
@@ -57,8 +65,22 @@ func NewRegistrationHandler(
 	}
 }
 
+// SetVerifier configures the post-signup email verification issuer.
+func (h *RegistrationHandler) SetVerifier(v SignupVerifier) {
+	h.verifier = v
+}
+
+// SetRateLimiter configures the per-IP rate limiter for POST /users.
+func (h *RegistrationHandler) SetRateLimiter(l *ratelimit.IPLimiter) {
+	h.rateLimiter = l
+}
+
 // RegisterRoutes wires the registration routes into the given mux.
 func (h *RegistrationHandler) RegisterRoutes(mux *http.ServeMux) {
+	if h.rateLimiter != nil {
+		mux.Handle("POST /users", h.rateLimiter.Wrap(h.Signup))
+		return
+	}
 	mux.HandleFunc("POST /users", h.Signup)
 }
 
@@ -142,20 +164,26 @@ func (h *RegistrationHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, refreshToken, err := h.tokenIssuer.IssueSession(r.Context(), user.ID, input.Email)
+	accessToken, refreshToken, err := h.tokenIssuer.IssueSession(r.Context(), user.ID, input.Email, user.EmailVerified)
 	if err != nil {
 		sharedhttp.WriteInternal(w, r, err, h.logger)
 		return
 	}
 
+	if h.verifier != nil {
+		// IssueForSignup commits its own short tx and deletes unsent rows on failure;
+		// signup still returns 201 Created even if mail delivery fails.
+		if err := h.verifier.IssueForSignup(r.Context(), user.ID, user.Email, user.Username); err != nil {
+			h.logger.Warn("post-signup verification email failed",
+				"request_id", requestID,
+				"user_id", sharedhttp.UUIDToString(user.ID),
+				"error", err,
+			)
+		}
+	}
+
 	sharedhttp.WriteJSON(w, http.StatusCreated, authSessionResponse{
-		User: userResponse{
-			ID:        sharedhttp.UUIDToString(user.ID),
-			Email:     user.Email,
-			Username:  user.Username,
-			CreatedAt: formatTimestamp(user.CreatedAt.Time),
-			UpdatedAt: formatTimestamp(user.UpdatedAt.Time),
-		},
+		User:         userToResponse(user),
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 	})

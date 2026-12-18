@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -296,6 +297,107 @@ func TestPublisherAndSubscriber_PropagateTraceContextAndRetries(t *testing.T) {
 			}
 			if !linked {
 				t.Errorf("attempt 2 missing Span Link to prior attempt %s", consumedSCs[0].SpanID())
+			}
+		}
+	}
+	if !foundAttempt2 {
+		t.Error("attempt 2 consumer span not found in SpanRecorder")
+	}
+}
+
+func TestSubscriber_DelayedRetrySetsPriorSpanContextAndLinksSibling(t *testing.T) {
+	sr := setupTestTelemetry(t)
+	tracer := otel.Tracer("test")
+
+	pubCtx, pubSpan := tracer.Start(context.Background(), "daily.completed publish", trace.WithSpanKind(trace.SpanKindProducer))
+	originTraceID := pubSpan.SpanContext().TraceID()
+	pubSpanID := pubSpan.SpanContext().SpanID()
+	headers := telemetry.InjectAMQPHeaders(pubCtx, amqp091.Table{"x-request-id": "req-retry-trace"})
+	pubSpan.End()
+
+	subCh := newFakeSubscriberChannel()
+	rp := &recordingRetryPublisher{}
+	sub, err := NewSubscriber(
+		subCh,
+		"ship-service",
+		WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		WithRetrySchedule([]time.Duration{10 * time.Millisecond}),
+		WithRetryPublisher(rp),
+	)
+	if err != nil {
+		t.Fatalf("NewSubscriber: %v", err)
+	}
+
+	var mu sync.Mutex
+	var attemptSCs []trace.SpanContext
+	sub.On("daily.completed", func(ctx context.Context, _ string, _ []byte) error {
+		mu.Lock()
+		attempt := len(attemptSCs)
+		attemptSCs = append(attemptSCs, trace.SpanContextFromContext(ctx))
+		mu.Unlock()
+		if attempt == 0 {
+			return Retryable(errors.New("transient failure"))
+		}
+		return nil
+	})
+	if err := sub.Start(t.Context()); err != nil {
+		t.Fatalf("Subscriber.Start: %v", err)
+	}
+
+	rec1 := newFakeAcknowledger()
+	subCh.deliveries <- amqp091.Delivery{
+		RoutingKey:   "daily.completed",
+		Headers:      headers,
+		Body:         []byte(`{"event_id":"44444444-4444-4444-4444-444444444444"}`),
+		Acknowledger: rec1,
+	}
+	<-rec1.acked
+
+	if rp.count() != 1 {
+		t.Fatalf("retry publish count = %d, want 1", rp.count())
+	}
+	publishedRetry := rp.last()
+	if publishedRetry.msg.Headers["traceparent"] != headers["traceparent"] {
+		t.Errorf("retry traceparent = %v, want upstream %v", publishedRetry.msg.Headers["traceparent"], headers["traceparent"])
+	}
+	if publishedRetry.msg.Headers[telemetry.PriorSpanContextHeader] == nil {
+		t.Fatal("expected x-prior-span-context header on published retry message")
+	}
+
+	rec2 := newFakeAcknowledger()
+	subCh.deliveries <- amqp091.Delivery{
+		RoutingKey:   "daily.completed",
+		Headers:      publishedRetry.msg.Headers,
+		Body:         publishedRetry.msg.Body,
+		Acknowledger: rec2,
+	}
+	<-rec2.acked
+	_ = sub.Shutdown(context.Background())
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(attemptSCs) != 2 {
+		t.Fatalf("attempt count = %d, want 2", len(attemptSCs))
+	}
+	if attemptSCs[0].TraceID() != originTraceID || attemptSCs[1].TraceID() != originTraceID {
+		t.Errorf("trace IDs = (%s, %s), want %s", attemptSCs[0].TraceID(), attemptSCs[1].TraceID(), originTraceID)
+	}
+
+	var foundAttempt2 bool
+	for _, s := range sr.Ended() {
+		if s.Name() == "daily.completed process" && s.SpanContext().SpanID() == attemptSCs[1].SpanID() {
+			foundAttempt2 = true
+			if s.Parent().SpanID() != pubSpanID {
+				t.Errorf("attempt 2 parent span_id = %s, want producer %s", s.Parent().SpanID(), pubSpanID)
+			}
+			linked := false
+			for _, l := range s.Links() {
+				if l.SpanContext.SpanID() == attemptSCs[0].SpanID() {
+					linked = true
+				}
+			}
+			if !linked {
+				t.Errorf("attempt 2 missing Span Link to failed attempt 1 (%s)", attemptSCs[0].SpanID())
 			}
 		}
 	}
