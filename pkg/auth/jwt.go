@@ -23,17 +23,18 @@ var AccessTokenLifetime = 15 * time.Minute
 
 type Claims struct {
 	jwt.RegisteredClaims
-	Email string `json:"email"`
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"email_verified"`
 }
 
-func IssueAccessToken(privKey crypto.PrivateKey, kid, userID, email string) (tokenString string, err error) {
-	return IssueAccessTokenAt(privKey, kid, userID, email, time.Now())
+func IssueAccessToken(privKey crypto.PrivateKey, kid, userID, email string, emailVerified bool) (tokenString string, err error) {
+	return IssueAccessTokenAt(privKey, kid, userID, email, emailVerified, time.Now())
 }
 
 // IssueAccessTokenAt mints an EdDSA access token whose IssuedAt and ExpiresAt
 // are anchored to issuedAt so callers that serialize issuance against a
 // credential-change boundary cannot extend the residual-validity window.
-func IssueAccessTokenAt(privKey crypto.PrivateKey, kid, userID, email string, issuedAt time.Time) (tokenString string, err error) {
+func IssueAccessTokenAt(privKey crypto.PrivateKey, kid, userID, email string, emailVerified bool, issuedAt time.Time) (tokenString string, err error) {
 	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, Claims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID,
@@ -42,7 +43,8 @@ func IssueAccessTokenAt(privKey crypto.PrivateKey, kid, userID, email string, is
 			IssuedAt:  jwt.NewNumericDate(issuedAt),
 			ExpiresAt: jwt.NewNumericDate(issuedAt.Add(AccessTokenLifetime)),
 		},
-		Email: email,
+		Email:         email,
+		EmailVerified: emailVerified,
 	})
 
 	token.Header["kid"] = kid

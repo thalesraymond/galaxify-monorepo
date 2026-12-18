@@ -27,6 +27,13 @@ SET username = $1, updated_at = now()
 WHERE id = $2
 RETURNING *;
 
+-- name: MarkUserEmailVerified :execrows
+UPDATE users
+SET email_verified = true,
+    email_verified_at = COALESCE(email_verified_at, now()),
+    updated_at = now()
+WHERE id = $1 AND email = $2;
+
 -- name: UpdateUserPasswordHash :exec
 UPDATE users
 SET password_hash = $1, updated_at = now()

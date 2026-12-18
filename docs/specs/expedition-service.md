@@ -168,6 +168,37 @@ worker's mirrored schema (`workers/expedition-worker/sql/schema/schema.sql`)
 is kept aligned with `006_ship_cache_revision.sql`. This does not make cached
 funding authoritative.
 
+## Approved follow-up: Ship level multiplier and zero-hull launch guard (#330)
+
+**Status: approved contract, not implemented.** The delivered baseline above
+remains in effect until #343/#344 and #323 land.
+
+[ADR-0023](../adr/0023-ship-progression-and-zero-hull-recovery.md) defines the
+approved progression and zero-hull contract for `expedition-service`:
+
+- **Ship level projection:** Add `ship_level INTEGER NOT NULL DEFAULT 1 CHECK
+  (ship_level BETWEEN 1 AND 5)` to `user_ship_state_cache` (and mirrored
+  worker schema if applicable). `user.created` seeds `ship_level = 1`, and
+  `ship.status_updated` updates `ship_level` from `level`.
+- **Success formula with `level_multiplier`:**
+  ```
+  success_chance = min(0.95, (materials_invested / (materials_invested + 10)) * (hull_health / 100) * (1 + 0.05 * (level - 1)))
+  ```
+  Each Ship level above `1` grants `+5%` multiplicative bonus (`1.00x` at L1 up
+  to `1.20x` at L5), with total `success_chance` capped at `0.95`.
+- **Zero-hull launch pre-check:** `EvaluateLaunch` (`GET /expeditions/quote`
+  and `POST /expeditions/launch`) rejects `hull_health == 0` with
+  `eligible: false`, blocker `EXPEDITION_HULL_ZERO` (`422`), preventing
+  guaranteed `0%` launches that burn materials and lock the 7-day active slot.
+- **Concurrent `daily.missed` race (#323 alignment):** If a concurrent
+  `daily.missed` drops `hull_health` to `0` between `POST /expeditions/launch`
+  and atomic debit in `ship-service`, `expedition.funding_confirmed` carries
+  authoritative `(hull_health, level)` (`hull_health: 0`) and
+  `expedition-service` recomputes `success_chance = 0` on
+  `FUNDING_PENDING -> IN_FLIGHT` without error.
+- **Non-goals:** No Expedition reward-formula changes or deterministic
+  seed/replay design (deferred to #344).
+
 ## Approved follow-up: Authoritative expedition funding state machine (#323)
 
 **Status: approved contract, not implemented.** The Phase 1 behavior above

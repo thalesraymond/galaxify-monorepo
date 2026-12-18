@@ -2,6 +2,7 @@ package consumer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -42,6 +43,9 @@ func HandleExpeditionCompleted(
 		MaterialsBalance: int32(data.MaterialsReward),
 	})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return events.Retryable(fmt.Errorf("add expedition reward (ship not provisioned yet): %w", err))
+		}
 		return fmt.Errorf("add expedition reward: %w", err)
 	}
 

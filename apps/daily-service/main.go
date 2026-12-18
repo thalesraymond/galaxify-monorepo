@@ -87,7 +87,14 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("create subscriber channel: %w", err)
 	}
 
-	subscriber, err := events.NewSubscriber(subscriberChannel, "daily-service")
+	subscriber, err := events.NewSubscriber(
+		subscriberChannel,
+		"daily-service",
+		events.WithLogger(logger),
+		events.WithRetryChannelOpener(func() (events.PublisherChannel, error) {
+			return conn.Channel()
+		}),
+	)
 	if err != nil {
 		return fmt.Errorf("create subscriber: %w", err)
 	}

@@ -102,7 +102,7 @@ func newTestTokenSigner() *testTokenSigner {
 }
 
 func (s *testTokenSigner) Token(userID string) string {
-	token, err := auth.IssueAccessToken(s.priv, s.kid, userID, "")
+	token, err := auth.IssueAccessToken(s.priv, s.kid, userID, "", true)
 	if err != nil {
 		panic(err)
 	}

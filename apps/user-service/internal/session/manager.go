@@ -26,10 +26,11 @@ var (
 // Rotation is the replacement credential and identity required to mint a new
 // access token after a successful refresh-token rotation.
 type Rotation struct {
-	RefreshToken string
-	UserID       uuid.UUID
-	Email        string
-	IssuedAt     time.Time
+	RefreshToken  string
+	UserID        uuid.UUID
+	Email         string
+	EmailVerified bool
+	IssuedAt      time.Time
 }
 
 // LoginResult is the authenticated user, replacement refresh token, and
@@ -187,7 +188,7 @@ func (m *manager) Rotate(ctx context.Context, presentedToken string) (rotation R
 	if err := tx.Commit(ctx); err != nil {
 		return Rotation{}, refreshUnavailable("commit refresh rotation", err)
 	}
-	return Rotation{RefreshToken: newToken, UserID: uuidFromPg(row.UserID), Email: user.Email, IssuedAt: issuedAt}, nil
+	return Rotation{RefreshToken: newToken, UserID: uuidFromPg(row.UserID), Email: user.Email, EmailVerified: user.EmailVerified, IssuedAt: issuedAt}, nil
 }
 
 // Logout revokes the presented token's family without revealing whether it was

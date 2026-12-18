@@ -71,7 +71,7 @@ func newExpeditionTestTokenSigner(t *testing.T) *expeditionTestTokenSigner {
 
 func (s *expeditionTestTokenSigner) token(t *testing.T, userID string) string {
 	t.Helper()
-	token, err := auth.IssueAccessToken(s.priv, s.kid, userID, "")
+	token, err := auth.IssueAccessToken(s.priv, s.kid, userID, "", true)
 	if err != nil {
 		t.Fatalf("issue token: %v", err)
 	}

@@ -445,27 +445,27 @@ func TestSubscriberStart(t *testing.T) {
 		consumerCount := len(ch.consumedFor)
 		ch.mu.Unlock()
 
-		if len(queueNames) != 3 {
-			t.Errorf("expected 3 queues declared (2 service + %s), got %d: %v", deadLettersQueueName, len(queueNames), queueNames)
+		if len(queueNames) != 8 {
+			t.Errorf("expected 8 queues declared (2 service + 5 retry wait + %s), got %d: %v", deadLettersQueueName, len(queueNames), queueNames)
 		}
 		for _, want := range []string{"daily-service.user.created", "daily-service.daily.completed", deadLettersQueueName} {
 			if _, ok := queueDeclareByName(ch, want); !ok {
 				t.Errorf("expected queue %s to be declared, got %v", want, queueNames)
 			}
 		}
-		if bindingCount != 3 {
-			t.Errorf("expected 3 bindings (2 service + dead letters), got %d", bindingCount)
+		if bindingCount != 10 {
+			t.Errorf("expected 10 bindings (2 service*2 + 5 wait + dead letters), got %d", bindingCount)
 		}
 		if consumerCount != 2 {
 			t.Errorf("expected 2 consumers, got %d", consumerCount)
 		}
 
-		// The global DLX topology is declared once, in NewSubscriber.
+		// The global DLX topology (1) plus per-service retry exchange (1) and 5 tier exchanges.
 		ch.mu.Lock()
 		exchangeDeclareCount := len(ch.exchangeDeclares)
 		ch.mu.Unlock()
-		if exchangeDeclareCount != 1 {
-			t.Errorf("expected 1 exchange declare (galaxify.dlx), got %d", exchangeDeclareCount)
+		if exchangeDeclareCount != 7 {
+			t.Errorf("expected 7 exchange declares (galaxify.dlx + retry + 5 tiers), got %d", exchangeDeclareCount)
 		}
 
 		// Every service queue must dead-letter into galaxify.dlx (ADR-0009).
@@ -575,7 +575,7 @@ func TestSubscriberDispatch(t *testing.T) {
 		}
 	})
 
-	t.Run("nacks and requeues unknown event", func(t *testing.T) {
+	t.Run("nacks without requeue on unknown event so it dead-letters instead of hot-looping", func(t *testing.T) {
 		ch := newFakeSubscriberChannel()
 		s, err := NewSubscriber(ch, "daily-service")
 		if err != nil {
@@ -593,8 +593,8 @@ func TestSubscriberDispatch(t *testing.T) {
 		ch.deliveries <- amqp091.Delivery{RoutingKey: "unknown.event", Body: []byte(`{}`), Acknowledger: rec}
 
 		<-rec.nacked
-		if !rec.requeue {
-			t.Error("expected nack with requeue=true")
+		if rec.requeue {
+			t.Error("expected nack with requeue=false so unregistered routing keys dead-letter instead of hot-looping")
 		}
 	})
 
