@@ -655,3 +655,44 @@ data: {"event_id":"<uuid>","event_type":"ship.status_updated","occurred_at":"<rf
   healthy conditions; end-to-end commit-to-browser latency is bounded upstream by
   outbox drain behavior (sub-second under HTTP-triggered/active-worker drains;
   up to ADR-0016's 2-minute objective for scheduled-only outbox drains).
+
+---
+
+## Approved follow-up: Expedition funding event contracts (#323)
+
+**Status: approved contract, not implemented.** The version 1 event definitions
+above describe the delivered baseline.
+
+[ADR-0017](../adr/0017-expedition-funding-state-machine.md) defines the
+approved three-event funding contract on `galaxify.events` (using the standard
+`pkg/events` envelope; `expedition.funding_requested` replaces
+`expedition.launched` at launch time once #335 and #348 ship):
+
+```go
+// pkg/events/expedition_funding_requested.go (routing key: "expedition.funding_requested")
+type ExpeditionFundingRequested struct {
+    Version           int    `json:"version"`            // 1
+    ExpeditionID      string `json:"expedition_id"`      // UUID
+    UserID            string `json:"user_id"`            // UUID
+    MaterialsInvested int    `json:"materials_invested"`
+}
+
+// pkg/events/expedition_funding_confirmed.go (routing key: "expedition.funding_confirmed")
+type ExpeditionFundingConfirmed struct {
+    Version           int    `json:"version"`            // 1
+    ExpeditionID      string `json:"expedition_id"`      // UUID
+    UserID            string `json:"user_id"`            // UUID
+    MaterialsInvested int    `json:"materials_invested"`
+    HullHealth        int    `json:"hull_health"`        // 0-100 (authoritative at debit)
+    MaterialsBalance  int    `json:"materials_balance"`  // post-debit balance
+}
+
+// pkg/events/expedition_funding_rejected.go (routing key: "expedition.funding_rejected")
+type ExpeditionFundingRejected struct {
+    Version           int    `json:"version"`            // 1
+    ExpeditionID      string `json:"expedition_id"`      // UUID
+    UserID            string `json:"user_id"`            // UUID
+    MaterialsInvested int    `json:"materials_invested"`
+    Reason            string `json:"reason"`             // "INSUFFICIENT_MATERIALS"
+}
+```

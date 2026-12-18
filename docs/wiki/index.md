@@ -28,6 +28,12 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
 
 ## Decisions
 
+- [Expedition funding state machine (ADR-0017)](../adr/0017-expedition-funding-state-machine.md) —
+  On 2026-12-17, #323 approved the authoritative single-step Expedition funding
+  protocol (`FUNDING_PENDING` → `IN_FLIGHT | FUNDING_REJECTED`), `expedition_id`
+  Ship funding ledger, nullable `resolve_at` anchored at confirmation,
+  authoritative `hull_health` recalculation, and three-event contract; approved
+  contract, not implemented (tracked in #335, #348, #355).
 - [Ship progression, upgrade costs, and zero-hull recovery (ADR-0023)](../adr/0023-ship-progression-and-zero-hull-recovery.md) —
   On 2026-12-17, #330 approved direct-spend Ship levels `1..5` (`50 *
   2^(level - 1)` cost curve, `+5%` multiplicative Expedition success bonus per
