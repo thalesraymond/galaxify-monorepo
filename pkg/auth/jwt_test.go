@@ -69,6 +69,42 @@ func TestVerifyAccessTokenExpired(t *testing.T) {
 	}
 }
 
+func TestIssueAccessTokenAtBoundsResidualValidity(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Token issued 14 minutes ago still has 1 minute left.
+	almostExpiredAt := time.Now().Add(-AccessTokenLifetime + time.Minute).Truncate(time.Second)
+	validToken, err := IssueAccessTokenAt(priv, "key-1", "user-123", "a@example.com", almostExpiredAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := VerifyAccessToken(priv.Public(), validToken)
+	if err != nil {
+		t.Fatalf("expected token before expiry to verify: %v", err)
+	}
+	if !claims.IssuedAt.Time.Equal(almostExpiredAt) {
+		t.Errorf("iat = %v, want %v", claims.IssuedAt.Time, almostExpiredAt)
+	}
+	wantExp := almostExpiredAt.Add(AccessTokenLifetime)
+	if !claims.ExpiresAt.Time.Equal(wantExp) {
+		t.Errorf("exp = %v, want %v", claims.ExpiresAt.Time, wantExp)
+	}
+
+	// Token issued just over AccessTokenLifetime ago fails at expiry.
+	expiredAt := time.Now().Add(-AccessTokenLifetime - 2*time.Second).Truncate(time.Second)
+	expiredToken, err := IssueAccessTokenAt(priv, "key-1", "user-123", "a@example.com", expiredAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = VerifyAccessToken(priv.Public(), expiredToken)
+	if !errors.Is(err, jwt.ErrTokenExpired) {
+		t.Fatalf("expected ErrTokenExpired, got %v", err)
+	}
+}
+
 func TestPublicKeyToJWK(t *testing.T) {
 	pub, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

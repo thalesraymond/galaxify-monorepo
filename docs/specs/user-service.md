@@ -472,7 +472,7 @@ Each is independently shippable.
 
 ## 9. Approved post-Phase-1 password-change contract (#332)
 
-**Status:** Approved during triage on 2026-11-15; not implemented. Source: issue #332 and the maintainer's explicit approval of all three authentication/session decisions.
+**Status:** Approved post-Phase-1 contract (#332); implemented. Source: issue #332 and the maintainer's explicit approval of all three authentication/session decisions.
 
 ### Request and response
 

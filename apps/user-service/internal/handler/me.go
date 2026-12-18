@@ -13,12 +13,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/session"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
 )
 
 const userDeletedEventType = "user.deleted"
+
+// PasswordChanger atomically updates a user's password and revokes all refresh
+// sessions inside the account-wide serialization boundary.
+type PasswordChanger interface {
+	ChangePassword(ctx context.Context, userID pgtype.UUID, currentPassword, newPassword string) error
+}
 
 // MeStore is the database surface used by MeHandler.
 type MeStore interface {
@@ -28,13 +35,14 @@ type MeStore interface {
 	InsertOutbox(ctx context.Context, arg database.InsertOutboxParams) error
 }
 
-// MeHandler handles auth-protected /users/me endpoints (GET, PATCH, DELETE).
+// MeHandler handles auth-protected /users/me endpoints (GET, PATCH, DELETE, POST password).
 type MeHandler struct {
-	store         MeStore
-	txStarter     events.TxStarter
-	storeFactory  func(tx pgx.Tx) MeStore
-	authHandshake *sharedhttp.AuthHandshake
-	logger        *slog.Logger
+	store           MeStore
+	txStarter       events.TxStarter
+	storeFactory    func(tx pgx.Tx) MeStore
+	passwordChanger PasswordChanger
+	authHandshake   *sharedhttp.AuthHandshake
+	logger          *slog.Logger
 }
 
 // NewMeHandler creates a MeHandler.
@@ -42,15 +50,17 @@ func NewMeHandler(
 	store MeStore,
 	txStarter events.TxStarter,
 	storeFactory func(tx pgx.Tx) MeStore,
+	passwordChanger PasswordChanger,
 	authHandshake *sharedhttp.AuthHandshake,
 	logger *slog.Logger,
 ) *MeHandler {
 	return &MeHandler{
-		store:         store,
-		txStarter:     txStarter,
-		storeFactory:  storeFactory,
-		authHandshake: authHandshake,
-		logger:        logger,
+		store:           store,
+		txStarter:       txStarter,
+		storeFactory:    storeFactory,
+		passwordChanger: passwordChanger,
+		authHandshake:   authHandshake,
+		logger:          logger,
 	}
 }
 
@@ -59,6 +69,7 @@ func (h *MeHandler) RegisterMeRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /users/me", h.authHandshake.RequireAuth(h.GetMe))
 	mux.Handle("PATCH /users/me", h.authHandshake.RequireAuth(h.UpdateMe))
 	mux.Handle("DELETE /users/me", h.authHandshake.RequireAuth(h.DeleteMe))
+	mux.Handle("POST /users/me/password", h.authHandshake.RequireAuth(h.ChangePassword))
 }
 
 // meResponse is the on-the-wire shape for GET and PATCH /users/me.
@@ -208,6 +219,48 @@ func (h *MeHandler) DeleteMe(w http.ResponseWriter, r *http.Request, userID stri
 	}
 
 	if err := tx.Commit(r.Context()); err != nil {
+		sharedhttp.WriteInternal(w, r, err, h.logger)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type changePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+// ChangePassword updates the authenticated user's password after confirming
+// current_password and atomically revokes all refresh-token families. Spec §9.
+func (h *MeHandler) ChangePassword(w http.ResponseWriter, r *http.Request, userID string) {
+	pgID, err := sharedhttp.ParseUUID(userID)
+	if err != nil {
+		sharedhttp.WriteError(w, http.StatusUnauthorized, "AUTH_INVALID_TOKEN", "invalid user identity")
+		return
+	}
+
+	var req changePasswordRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		sharedhttp.WriteValidationError(w, map[string]string{"body": "invalid JSON body"})
+		return
+	}
+
+	fieldErrors := make(map[string]string)
+	if req.CurrentPassword == "" {
+		fieldErrors["current_password"] = "current_password is required"
+	}
+	validatePasswordField("new_password", req.NewPassword, fieldErrors)
+	if len(fieldErrors) > 0 {
+		sharedhttp.WriteValidationError(w, fieldErrors)
+		return
+	}
+
+	if err := h.passwordChanger.ChangePassword(r.Context(), pgID, req.CurrentPassword, req.NewPassword); err != nil {
+		if errors.Is(err, session.ErrInvalidCredentials) {
+			sharedhttp.WriteError(w, http.StatusUnauthorized, "USER_INVALID_CREDENTIALS", "Invalid credentials")
+			return
+		}
 		sharedhttp.WriteInternal(w, r, err, h.logger)
 		return
 	}
