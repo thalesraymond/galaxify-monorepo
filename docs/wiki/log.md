@@ -280,6 +280,40 @@ repairs, and upgrades remain available at `hull_health == 0`, while
 Phase 1 behavior remains the delivered baseline until #342, #343, and #344
 land.
 
+## [2026-12-17] specify | Approved (not implemented) expedition funding state machine for #323
+
+[ADR-0017](../adr/0017-expedition-funding-state-machine.md) records the approved
+authoritative Expedition funding protocol: `POST /expeditions/launch` inserts
+`FUNDING_PENDING` (`resolve_at = NULL`, provisional cached `success_chance`,
+occupying `expeditions_current_idx`) and stages `expedition.funding_requested`
+(v1). `ship-service` serializes spending against `POST /ships/repair`,
+deduplicates by `expedition_id` in `expedition_funding_ledger`, and settles in
+one atomic conditional debit: emitting `expedition.funding_confirmed` +
+`ship.status_updated` (v2, ADR-0015 revision bump) on success, or
+`expedition.funding_rejected` (`INSUFFICIENT_MATERIALS`, no Ship write/revision
+bump) on insufficient materials. `IN_FLIGHT` anchors `resolve_at` at
+confirmation time and overwrites `success_chance` from authoritative
+`hull_health`; `FUNDING_REJECTED` frees the active slot without triggering
+`EXPEDITION_COOLDOWN`. Phase 1 immediate `IN_FLIGHT` launch remains the
+delivered baseline until #335 (`ship-service`), #348 (`expedition-service` /
+`expedition-worker`), and #355 (`web-frontend`) ship.
+
+## [2026-12-17] specify | Approved (not implemented) cooperative Fleet goals and membership (#333)
+
+[ADR-0024](../adr/0024-cooperative-fleet-goals-and-membership.md) records the
+approved cooperative Fleet MVP contract for `#333` (part of `#321`):
+hosted in `apps/expedition-service` (`internal/fleet`) and
+`workers/expedition-worker`, with 1–5 member invite-only Fleets (single-use
+7-day invite codes, uniform `404 FLEET_INVITATION_INVALID`), automatic
+longest-tenure ownership transfer, `user.deleted` cleanup, `UNIQUE (user_id)`
+one-Fleet eligibility, `daily.completed` attribution by `env.OccurredAt` with
+departure preservation, fixed 7-day goal windows (`target_progress = 15`,
+`reward_materials = 25`), private non-extending Safe Orbit (`#329`)
+interaction, non-punitive `FAILED` expiry, and `ship-service`
+`fleet_reward_ledger` + `deleted_users` tombstone idempotency. Chat, trading,
+pooled spending, rankings, and public discovery are excluded. Downstream
+implementation is tracked in `#346`, `#354`, and `#357`.
+
 ## [2026-12-17] implement | Propagate W3C trace context across HTTP, outbox, and RabbitMQ (#326)
 
 Implemented `pkg/telemetry`, `sharedhttp.TracingMiddleware` + `sharedhttp.NewSlogHandler`,

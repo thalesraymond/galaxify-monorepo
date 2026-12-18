@@ -232,15 +232,20 @@ paths:
   /.well-known/jwks.json:
     get:
       operationId: userJwks
-      summary: Return the active Ed25519 public signing key as a JWKS document.
+      summary: Return all publishable Ed25519 public signing keys as a JWKS document.
       tags: [jwks]
       x-implementation-status: implemented
       responses:
         "200":
-          description: JWKS document containing the active key.
+          description: JWKS document containing the active key and any non-expired verification-only keys.
           headers:
             X-Request-Id:
               $ref: "#/components/headers/XRequestId"
+            Cache-Control:
+              description: Prevents caching of retired or revoked signing keys by intermediaries.
+              schema:
+                type: string
+                example: no-store
           content:
             application/json:
               schema:

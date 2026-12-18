@@ -74,6 +74,11 @@ type JWKSCache interface {
 	GetKey(ctx context.Context, kid string) (crypto.PublicKey, error)
 }
 
+const (
+	defaultMinRefreshInterval = 10 * time.Second
+	defaultMaxCacheTTL        = 5 * time.Minute
+)
+
 // SimpleJWKSCache is an in-memory JWKS cache implementation.
 //
 // Thread Safety: Uses sync.RWMutex to allow concurrent reads (GetKey) while
@@ -96,12 +101,24 @@ type SimpleJWKSCache struct {
 	// Exposed for testing - tests can inject a mock fetcher.
 	fetchFn func(ctx context.Context, url string) ([]JWK, error)
 
-	// lastRefresh records when the cache was last refreshed.
+	// nowFn returns the current time. Defaults to time.Now; overridden in tests.
+	nowFn func() time.Time
+
+	// lastRefresh records when the cache was last successfully refreshed.
 	lastRefresh time.Time
+
+	// lastRefreshAttempt records when a refresh was last attempted (success or failure).
+	lastRefreshAttempt time.Time
+
+	// lastRefreshErr records the error from the most recent refresh attempt, if any.
+	lastRefreshErr error
 
 	// minRefreshInterval specifies the minimum cooldown between consecutive JWKS refreshes
 	// to prevent JWKS amplification and denial-of-service attacks.
 	minRefreshInterval time.Duration
+
+	// maxCacheTTL specifies the maximum age of cached keys before a lazy refresh is triggered.
+	maxCacheTTL time.Duration
 
 	group singleflight.Group
 }
@@ -115,7 +132,9 @@ func NewSimpleJWKSCache(jwksURL string) *SimpleJWKSCache {
 		keys:               make(map[string]crypto.PublicKey),
 		jwksURL:            jwksURL,
 		fetchFn:            FetchJWKS, // default fetcher from jwt.go
-		minRefreshInterval: 10 * time.Second,
+		nowFn:              time.Now,
+		minRefreshInterval: defaultMinRefreshInterval,
+		maxCacheTTL:        defaultMaxCacheTTL,
 	}
 }
 
@@ -126,56 +145,90 @@ func (c *SimpleJWKSCache) SetMinRefreshInterval(interval time.Duration) {
 	c.minRefreshInterval = interval
 }
 
+// SetMaxCacheTTL configures the maximum time cached keys are served before a lazy refresh.
+func (c *SimpleJWKSCache) SetMaxCacheTTL(ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.maxCacheTTL = ttl
+}
+
+func (c *SimpleJWKSCache) now() time.Time {
+	if c.nowFn != nil {
+		return c.nowFn()
+	}
+	return time.Now()
+}
+
+func (c *SimpleJWKSCache) isStaleLocked(now time.Time) bool {
+	return c.maxCacheTTL > 0 && !c.lastRefresh.IsZero() && now.Sub(c.lastRefresh) >= c.maxCacheTTL
+}
+
+func (c *SimpleJWKSCache) isCooldownActiveLocked(now time.Time) bool {
+	return c.minRefreshInterval > 0 && !c.lastRefreshAttempt.IsZero() && now.Sub(c.lastRefreshAttempt) < c.minRefreshInterval
+}
+
 // GetKey retrieves a cached public key by its key ID.
 //
-// It handles cache misses by using singleflight to deduplicate concurrent HTTP fetches.
+// It handles cache misses and expired cache TTLs by using singleflight to
+// deduplicate concurrent HTTP fetches.
 func (c *SimpleJWKSCache) GetKey(ctx context.Context, kid string) (crypto.PublicKey, error) {
 	c.mu.RLock()
 	key, ok := c.keys[kid]
+	stale := c.isStaleLocked(c.now())
 	c.mu.RUnlock()
-	if ok {
+	if ok && !stale {
 		return key, nil
 	}
 
-	// Cache miss: coordinate fetch
+	// Cache miss or expired TTL: coordinate refresh under singleflight.
 	_, err, _ := c.group.Do("jwks_refresh", func() (any, error) {
-		// Re-check after acquiring singleflight
 		c.mu.RLock()
+		now := c.now()
 		_, ok := c.keys[kid]
-		cooldownActive := c.minRefreshInterval > 0 && !c.lastRefresh.IsZero() && time.Since(c.lastRefresh) < c.minRefreshInterval
+		stale := c.isStaleLocked(now)
+		cooldownActive := c.isCooldownActiveLocked(now)
 		c.mu.RUnlock()
 
-		if ok {
-			return nil, nil // We have it now
+		if ok && !stale {
+			return nil, nil
 		}
 		if cooldownActive {
-			return nil, nil // Do not fetch, hit cooldown
+			return nil, nil
 		}
 
-		// Execute actual HTTP fetch and cache update
 		return nil, c.ForceRefresh(ctx)
 	})
+
+	c.mu.RLock()
+	key, ok = c.keys[kid]
+	lastErr := c.lastRefreshErr
+	c.mu.RUnlock()
+
+	if ok {
+		if err != nil {
+			slog.Warn("JWKS refresh failed, serving stale cached key", "kid", kid, "error", err)
+		}
+		return key, nil
+	}
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch JWKS: %w", err)
 	}
-
-	// Fetch or cooldown finished, check cache one final time
-	c.mu.RLock()
-	key, ok = c.keys[kid]
-	c.mu.RUnlock()
-
-	if !ok {
-		return nil, ErrUnknownKeyID
+	if lastErr != nil {
+		return nil, fmt.Errorf("failed to fetch JWKS: %w", lastErr)
 	}
-	return key, nil
+	return nil, ErrUnknownKeyID
 }
 
-// forceRefresh fetches the JWKS document and replaces the cache contents.
+// ForceRefresh fetches the JWKS document and replaces the cache contents.
 func (c *SimpleJWKSCache) ForceRefresh(ctx context.Context) error {
 	// Step 1: Fetch the JWKS document from the user-service (outside lock)
 	jwks, err := c.fetchFn(ctx, c.jwksURL)
 	if err != nil {
+		c.mu.Lock()
+		c.lastRefreshAttempt = c.now()
+		c.lastRefreshErr = err
+		c.mu.Unlock()
 		return err
 	}
 
@@ -191,9 +244,12 @@ func (c *SimpleJWKSCache) ForceRefresh(ctx context.Context) error {
 	}
 
 	// Step 3: Acquire exclusive write lock and atomically swap
+	now := c.now()
 	c.mu.Lock()
 	c.keys = newKeys
-	c.lastRefresh = time.Now()
+	c.lastRefresh = now
+	c.lastRefreshAttempt = now
+	c.lastRefreshErr = nil
 	c.mu.Unlock()
 
 	return nil

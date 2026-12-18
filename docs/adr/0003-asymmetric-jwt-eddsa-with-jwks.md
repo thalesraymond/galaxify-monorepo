@@ -1,8 +1,17 @@
 # ADR-0003: Asymmetric JWT (EdDSA) with JWKS endpoint
 
-- **Status:** Accepted
+- **Status:** Accepted; single-keypair and no-TTL JWKS cache superseded in part by [ADR-0020](0020-overlapping-signing-key-rotation.md)
 - **Date:** 2026-08-31 (revised 2026-09-01)
 - **Source:** Phase 1 cross-cutting ticket [#11](https://github.com/thalesraymond/galaxify-monorepo/issues/11)
+
+> **2026-12-17 note:** [ADR-0020](0020-overlapping-signing-key-rotation.md)
+> supersedes the single-keypair bootstrap and no-TTL JWKS cache decisions with
+> multi-key lifecycle rotation (`ACTIVE` / `VERIFY_ONLY` / `RETIRED` / `REVOKED`),
+> a transactional operator CLI, live `user-service` keyring reload, and a
+> 5-minute default max TTL on `SimpleJWKSCache`. EdDSA (Ed25519), JWKS
+> discovery, 15-minute access-token lifetime, refresh-token rotation, and
+> `user_db` key storage stay in force. The rest of this ADR is preserved as
+> written.
 
 ## Context
 

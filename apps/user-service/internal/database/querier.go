@@ -18,26 +18,34 @@ type Querier interface {
 	DeleteRefreshTokensByFamilyID(ctx context.Context, familyID pgtype.UUID) error
 	DeleteRefreshTokensByUserID(ctx context.Context, userID pgtype.UUID) error
 	DeleteUserByID(ctx context.Context, id pgtype.UUID) error
+	DemoteActiveKeyToVerifyOnly(ctx context.Context, verifyUntil pgtype.Timestamptz) (JwtKey, error)
+	GetActiveSigningKey(ctx context.Context) (JwtKey, error)
+	GetActiveSigningKeyForUpdate(ctx context.Context) (JwtKey, error)
 	GetEmailVerificationTokenByHashForUpdate(ctx context.Context, tokenHash string) (EmailVerificationToken, error)
-	GetLatestSigningKey(ctx context.Context) (JwtKey, error)
 	GetRefreshTokenByToken(ctx context.Context, token string) (RefreshToken, error)
 	GetRefreshTokenByTokenForUpdate(ctx context.Context, token string) (RefreshToken, error)
+	GetSigningKeyByKidForUpdate(ctx context.Context, kid string) (JwtKey, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByEmailForUpdate(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
 	GetUserByIDForUpdate(ctx context.Context, id pgtype.UUID) (User, error)
+	InsertActiveSigningKey(ctx context.Context, arg InsertActiveSigningKeyParams) (JwtKey, error)
+	InsertActiveSigningKeyIfNone(ctx context.Context, arg InsertActiveSigningKeyIfNoneParams) (JwtKey, error)
 	InsertEmailVerificationToken(ctx context.Context, arg InsertEmailVerificationTokenParams) (EmailVerificationToken, error)
 	InsertOutbox(ctx context.Context, arg InsertOutboxParams) error
 	InsertProcessedEvent(ctx context.Context, eventID pgtype.UUID) (int64, error)
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) (RefreshToken, error)
-	InsertSigningKey(ctx context.Context, arg InsertSigningKeyParams) (JwtKey, error)
 	InsertUser(ctx context.Context, arg InsertUserParams) (User, error)
 	ListPendingOutbox(ctx context.Context, limit int32) ([]Outbox, error)
+	ListPublishableKeys(ctx context.Context) ([]JwtKey, error)
 	ListRecentEmailVerificationTokenTimesForUser(ctx context.Context, arg ListRecentEmailVerificationTokenTimesForUserParams) ([]pgtype.Timestamptz, error)
+	ListSigningKeyStatuses(ctx context.Context) ([]ListSigningKeyStatusesRow, error)
 	MarkOutboxPublished(ctx context.Context, id int64) error
 	MarkRefreshTokenUsed(ctx context.Context, id int64) error
 	MarkUserEmailVerified(ctx context.Context, arg MarkUserEmailVerifiedParams) (int64, error)
 	RevokeActiveEmailVerificationTokensForUser(ctx context.Context, userID pgtype.UUID) error
+	RevokeKeyByKid(ctx context.Context, kid string) (JwtKey, error)
+	SweepExpiredVerifyOnlyKeys(ctx context.Context) error
 	UpdateUserPasswordHash(ctx context.Context, arg UpdateUserPasswordHashParams) error
 	UpdateUserUsername(ctx context.Context, arg UpdateUserUsernameParams) (User, error)
 }

@@ -128,6 +128,31 @@ The `expedition.process` queue referenced in the project notes is a
 **command queue**, not an event broadcast — it belongs in the Expedition spec
 ticket (Note: pending implementation).
 
+### Approved follow-up: Cooperative Fleet events (#333)
+
+**Status: approved contract, not implemented.** Published to `galaxify.events` per [ADR-0005](../adr/0005-galaxify-event-bus-topology.md) via the `expedition-service` transactional outbox when `#354` lands ([ADR-0024](../adr/0024-cooperative-fleet-goals-and-membership.md)):
+
+```go
+// pkg/events/fleet_goal_resolved.go (routing key: "fleet.goal_resolved")
+type FleetGoalResolved struct {
+    Version     int    `json:"version"`       // 1
+    FleetID     string `json:"fleet_id"`      // UUID
+    FleetGoalID string `json:"fleet_goal_id"` // UUID
+    Outcome     string `json:"outcome"`       // COMPLETED | FAILED
+    ResolvedAt  string `json:"resolved_at"`   // RFC3339
+}
+
+// pkg/events/fleet_reward_granted.go (routing key: "fleet.reward_granted")
+type FleetRewardGranted struct {
+    Version          int    `json:"version"`           // 1
+    RewardID         string `json:"reward_id"`         // UUID
+    FleetID          string `json:"fleet_id"`          // UUID
+    FleetGoalID      string `json:"fleet_goal_id"`     // UUID
+    UserID           string `json:"user_id"`           // UUID
+    MaterialsReward  int    `json:"materials_reward"`  // 25 (MVP default)
+}
+```
+
 ### Go API (`pkg/events`)
 
 ```go
@@ -680,3 +705,44 @@ data: {"event_id":"<uuid>","event_type":"ship.status_updated","occurred_at":"<rf
   healthy conditions; end-to-end commit-to-browser latency is bounded upstream by
   outbox drain behavior (sub-second under HTTP-triggered/active-worker drains;
   up to ADR-0016's 2-minute objective for scheduled-only outbox drains).
+
+---
+
+## Approved follow-up: Expedition funding event contracts (#323)
+
+**Status: approved contract, not implemented.** The version 1 event definitions
+above describe the delivered baseline.
+
+[ADR-0017](../adr/0017-expedition-funding-state-machine.md) defines the
+approved three-event funding contract on `galaxify.events` (using the standard
+`pkg/events` envelope; `expedition.funding_requested` replaces
+`expedition.launched` at launch time once #335 and #348 ship):
+
+```go
+// pkg/events/expedition_funding_requested.go (routing key: "expedition.funding_requested")
+type ExpeditionFundingRequested struct {
+    Version           int    `json:"version"`            // 1
+    ExpeditionID      string `json:"expedition_id"`      // UUID
+    UserID            string `json:"user_id"`            // UUID
+    MaterialsInvested int    `json:"materials_invested"`
+}
+
+// pkg/events/expedition_funding_confirmed.go (routing key: "expedition.funding_confirmed")
+type ExpeditionFundingConfirmed struct {
+    Version           int    `json:"version"`            // 1
+    ExpeditionID      string `json:"expedition_id"`      // UUID
+    UserID            string `json:"user_id"`            // UUID
+    MaterialsInvested int    `json:"materials_invested"`
+    HullHealth        int    `json:"hull_health"`        // 0-100 (authoritative at debit)
+    MaterialsBalance  int    `json:"materials_balance"`  // post-debit balance
+}
+
+// pkg/events/expedition_funding_rejected.go (routing key: "expedition.funding_rejected")
+type ExpeditionFundingRejected struct {
+    Version           int    `json:"version"`            // 1
+    ExpeditionID      string `json:"expedition_id"`      // UUID
+    UserID            string `json:"user_id"`            // UUID
+    MaterialsInvested int    `json:"materials_invested"`
+    Reason            string `json:"reason"`             // "INSUFFICIENT_MATERIALS"
+}
+```

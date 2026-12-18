@@ -14,6 +14,25 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
 )
 
+// SigningKeyProvider supplies the current ACTIVE Ed25519 signing key and kid.
+type SigningKeyProvider interface {
+	SigningKey() (ed25519.PrivateKey, string, error)
+}
+
+type staticSigningKeyProvider struct {
+	privateKey ed25519.PrivateKey
+	kid        string
+}
+
+func (s staticSigningKeyProvider) SigningKey() (ed25519.PrivateKey, string, error) {
+	return s.privateKey, s.kid, nil
+}
+
+// StaticSigningKey returns a SigningKeyProvider fixed to a single keypair (for tests).
+func StaticSigningKey(privateKey ed25519.PrivateKey, kid string) SigningKeyProvider {
+	return staticSigningKeyProvider{privateKey: privateKey, kid: kid}
+}
+
 // refreshTokenStore is the narrow database surface used by TokenIssuer.
 type refreshTokenStore interface {
 	InsertRefreshToken(ctx context.Context, arg database.InsertRefreshTokenParams) (database.RefreshToken, error)
@@ -24,18 +43,25 @@ type refreshTokenStore interface {
 // It is used by both registration and session handlers so the token ritual is
 // defined in exactly one place.
 type TokenIssuer struct {
-	privateKey ed25519.PrivateKey
-	kid        string
-	store      refreshTokenStore
+	keys  SigningKeyProvider
+	store refreshTokenStore
 }
 
-// NewTokenIssuer creates a TokenIssuer bound to the active signing keypair.
-func NewTokenIssuer(privateKey ed25519.PrivateKey, kid string, store refreshTokenStore) *TokenIssuer {
+// NewTokenIssuer creates a TokenIssuer backed by the given SigningKeyProvider.
+func NewTokenIssuer(keys SigningKeyProvider, store refreshTokenStore) *TokenIssuer {
 	return &TokenIssuer{
-		privateKey: privateKey,
-		kid:        kid,
-		store:      store,
+		keys:  keys,
+		store: store,
 	}
+}
+
+// IssueAccessToken signs a new access JWT using the current ACTIVE signing key.
+func (ti *TokenIssuer) IssueAccessToken(userID, email string, emailVerified bool) (string, error) {
+	priv, kid, err := ti.keys.SigningKey()
+	if err != nil {
+		return "", err
+	}
+	return auth.IssueAccessToken(priv, kid, userID, email, emailVerified)
 }
 
 // IssueSession creates a new refresh token family and a signed access token for
@@ -56,7 +82,7 @@ func (ti *TokenIssuer) IssueSession(ctx context.Context, userID pgtype.UUID, ema
 		return "", "", err
 	}
 
-	accessToken, err = auth.IssueAccessToken(ti.privateKey, ti.kid, sharedhttp.UUIDToString(userID), email, emailVerified)
+	accessToken, err = ti.IssueAccessToken(sharedhttp.UUIDToString(userID), email, emailVerified)
 	if err != nil {
 		return "", "", err
 	}
@@ -65,12 +91,16 @@ func (ti *TokenIssuer) IssueSession(ctx context.Context, userID pgtype.UUID, ema
 }
 
 // IssueAccessTokenAt mints a signed access token anchored to issuedAt (falling
-// back to time.Now() if issuedAt is zero).
+// back to time.Now() if issuedAt is zero) using the current ACTIVE signing key.
 func (ti *TokenIssuer) IssueAccessTokenAt(userID pgtype.UUID, email string, emailVerified bool, issuedAt time.Time) (string, error) {
 	if issuedAt.IsZero() {
 		issuedAt = time.Now()
 	}
-	return auth.IssueAccessTokenAt(ti.privateKey, ti.kid, sharedhttp.UUIDToString(userID), email, emailVerified, issuedAt)
+	priv, kid, err := ti.keys.SigningKey()
+	if err != nil {
+		return "", err
+	}
+	return auth.IssueAccessTokenAt(priv, kid, sharedhttp.UUIDToString(userID), email, emailVerified, issuedAt)
 }
 
 // generateRefreshTokenAndFamily creates a new opaque refresh token and the

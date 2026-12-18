@@ -110,7 +110,7 @@ func newUserConformance(t *testing.T) *userConformanceHarness {
 	}
 	verificationSvc := &mockVerificationService{}
 
-	tokenIssuer := NewTokenIssuer(priv, kid, refreshToken)
+	tokenIssuer := NewTokenIssuer(StaticSigningKey(priv, kid), refreshToken)
 	authHandshake := sharedhttp.NewAuthHandshake(auth.NewStaticJWKSCache(kid, pub))
 	starter := &fakeTxStarter{}
 
@@ -118,7 +118,7 @@ func newUserConformance(t *testing.T) *userConformanceHarness {
 	NewUserHealthHandler("user-service").RegisterHealthRoutes(mux)
 	NewRegistrationHandler(starter, func(pgx.Tx) RegistrationStore { return registration }, tokenIssuer, logger).RegisterRoutes(mux)
 	NewSessionHandler(sessionManager, tokenIssuer, logger).RegisterRoutes(mux)
-	NewJWKSHandler(priv, kid, logger).RegisterRoutes(mux)
+	NewJWKSHandler(StaticJWKS(priv, kid), logger).RegisterRoutes(mux)
 	NewMeHandler(me, starter, func(pgx.Tx) MeStore { return me }, sessionManager, authHandshake, logger).RegisterMeRoutes(mux)
 	NewVerificationHandler(verificationSvc, authHandshake, ratelimit.NewIPLimiter(10, 10, 100), logger).RegisterRoutes(mux)
 
