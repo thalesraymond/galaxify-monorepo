@@ -30,6 +30,7 @@ type Ship struct {
 	MaterialsBalance int32
 	Level            int32
 	UpdatedAt        pgtype.Timestamptz
+	Revision         int64
 }
 
 type TestTable struct {
