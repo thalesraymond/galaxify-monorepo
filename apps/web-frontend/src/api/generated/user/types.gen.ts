@@ -343,7 +343,7 @@ export type UserJwksError = UserJwksErrors[keyof UserJwksErrors];
 
 export type UserJwksResponses = {
     /**
-     * JWKS document containing the active key.
+     * JWKS document containing the active key and any non-expired verification-only keys.
      */
     200: JwksResponse;
 };

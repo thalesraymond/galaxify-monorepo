@@ -137,7 +137,7 @@ export const zUserLogoutHeaders = z.object({
 export const zUserLogoutResponse = z.void();
 
 /**
- * JWKS document containing the active key.
+ * JWKS document containing the active key and any non-expired verification-only keys.
  */
 export const zUserJwksResponse = zJwksResponse;
 

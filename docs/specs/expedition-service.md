@@ -6,7 +6,7 @@ This document defines the implementation details for the Expedition Service (Pha
 
 - **Expedition**: `{ id (UUID), user_id (UUID), materials_invested (integer), success_chance (float [0..1]), resolve_at (timestamptz), status (IN_FLIGHT | RESOLVED | FAILED), created_at (timestamptz), resolved_at (timestamptz) }`
 - **ExpeditionResult**: `{ id (UUID), expedition_id (UUID), outcome (SUCCESS | FAILURE), reward_summary (JSONB), created_at (timestamptz) }`
-- **UserShipStateCache**: `{ user_id (UUID, PK), hull_health (integer), materials_balance (integer), updated_at (timestamptz) }`
+- **UserShipStateCache**: `{ user_id (UUID, PK), hull_health (integer), materials_balance (integer), revision (bigint >= 0, default 0), updated_at (timestamptz) }`
 
 ## Database Schema
 
@@ -61,7 +61,7 @@ All consumers use `processed_events` for idempotency on `event_id` (the UUID fro
 
 - **`ship.status_updated`**:
   - Subscribes to `ship.status_updated` events on `galaxify.events`.
-  - Action: Upserts into `user_ship_state_cache` with the new hull health and materials balance.
+  - Action: For version 2 payloads, validates identity, bounds, and positive `revision`, then inserts a missing `user_ship_state_cache` row or updates an existing row only when `user_ship_state_cache.revision < EXCLUDED.revision`. Lower or equal revisions are successful no-ops (leaving `updated_at` untouched). Legacy version 1 payloads are acknowledged without mutating the cache; unsupported versions and invalid v2 payloads fail and route to DLQ.
   - Idempotent on `event_id`.
 
 - **`user.created`**:
@@ -148,13 +148,12 @@ This is future-proof: if we introduce variable duration or cancellation, the one
 - Expedition cancellation.
 - Procedural reward tables (beyond materials).
 
-## Approved follow-up: revision-ordered Ship projection (#324)
+## Revision-ordered Ship projection (#324)
 
-**Status: approved contract, not implemented.** The Phase 1 behavior above
-remains the delivered baseline until #324 lands.
+**Status: implemented (#324).**
 
 [ADR-0015](../adr/0015-ship-snapshot-aggregate-revisions.md) defines the
-approved projection and maintenance contract. Valid version 2 Ship snapshots
+projection and maintenance contract. Valid version 2 Ship snapshots
 insert missing cache rows or update only when the incoming revision is
 strictly greater. Lower and equal revisions are successful no-ops that leave
 all cached fields, including `updated_at`, unchanged. Legacy version 1
@@ -164,6 +163,7 @@ and unsupported payload versions follow the existing error/dead-letter path.
 New-Player cache seeds remain hull 100, materials 0, revision 0, and
 insert-if-absent. Existing cache values start at revision 0 without being
 trusted as baselines. Keep launches unavailable until authoritative Ship
-baselines match the projection during the approved cutover. Update the
-Expedition worker's mirrored schema with the service schema when implementing
-revision storage. This does not make cached funding authoritative.
+baselines match the projection during the coordinated cutover. The Expedition
+worker's mirrored schema (`workers/expedition-worker/sql/schema/schema.sql`)
+is kept aligned with `006_ship_cache_revision.sql`. This does not make cached
+funding authoritative.
