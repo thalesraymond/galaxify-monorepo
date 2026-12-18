@@ -12,7 +12,7 @@ import (
 )
 
 const addMaterials = `-- name: AddMaterials :one
-UPDATE ships SET materials_balance = materials_balance + $2, updated_at = now() WHERE user_id = $1 RETURNING user_id, hull_health, materials_balance, level, updated_at
+UPDATE ships SET materials_balance = materials_balance + $2, revision = revision + 1, updated_at = now() WHERE user_id = $1 RETURNING user_id, hull_health, materials_balance, level, updated_at, revision
 `
 
 type AddMaterialsParams struct {
@@ -29,12 +29,13 @@ func (q *Queries) AddMaterials(ctx context.Context, arg AddMaterialsParams) (Shi
 		&i.MaterialsBalance,
 		&i.Level,
 		&i.UpdatedAt,
+		&i.Revision,
 	)
 	return i, err
 }
 
 const applyDamage = `-- name: ApplyDamage :one
-UPDATE ships SET hull_health = GREATEST(0, hull_health - $2), updated_at = now() WHERE user_id = $1 RETURNING user_id, hull_health, materials_balance, level, updated_at
+UPDATE ships SET hull_health = GREATEST(0, hull_health - $2), revision = revision + 1, updated_at = now() WHERE user_id = $1 RETURNING user_id, hull_health, materials_balance, level, updated_at, revision
 `
 
 type ApplyDamageParams struct {
@@ -51,6 +52,75 @@ func (q *Queries) ApplyDamage(ctx context.Context, arg ApplyDamageParams) (Ship,
 		&i.MaterialsBalance,
 		&i.Level,
 		&i.UpdatedAt,
+		&i.Revision,
+	)
+	return i, err
+}
+
+const backfillShipRevisions = `-- name: BackfillShipRevisions :many
+WITH batch AS (
+    SELECT user_id
+    FROM ships
+    WHERE revision = 0
+    ORDER BY user_id
+    LIMIT $1
+    FOR UPDATE SKIP LOCKED
+)
+UPDATE ships
+SET revision = 1, updated_at = now()
+FROM batch
+WHERE ships.user_id = batch.user_id
+RETURNING ships.user_id, ships.hull_health, ships.materials_balance, ships.level, ships.updated_at, ships.revision
+`
+
+func (q *Queries) BackfillShipRevisions(ctx context.Context, limit int32) ([]Ship, error) {
+	rows, err := q.db.Query(ctx, backfillShipRevisions, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Ship
+	for rows.Next() {
+		var i Ship
+		if err := rows.Scan(
+			&i.UserID,
+			&i.HullHealth,
+			&i.MaterialsBalance,
+			&i.Level,
+			&i.UpdatedAt,
+			&i.Revision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countShipRevisionStats = `-- name: CountShipRevisionStats :one
+SELECT
+    COUNT(*)::bigint AS total_ships,
+    COUNT(*) FILTER (WHERE revision = 0)::bigint AS unbackfilled_ships,
+    COUNT(*) FILTER (WHERE revision >= 1)::bigint AS backfilled_ships
+FROM ships
+`
+
+type CountShipRevisionStatsRow struct {
+	TotalShips        int64
+	UnbackfilledShips int64
+	BackfilledShips   int64
+}
+
+func (q *Queries) CountShipRevisionStats(ctx context.Context) (CountShipRevisionStatsRow, error) {
+	row := q.db.QueryRow(ctx, countShipRevisionStats)
+	var i CountShipRevisionStatsRow
+	err := row.Scan(
+		&i.TotalShips,
+		&i.UnbackfilledShips,
+		&i.BackfilledShips,
 	)
 	return i, err
 }
@@ -79,7 +149,7 @@ func (q *Queries) CreateShip(ctx context.Context, arg CreateShipParams) error {
 }
 
 const deductMaterials = `-- name: DeductMaterials :one
-UPDATE ships SET materials_balance = materials_balance - $1, updated_at = now() WHERE user_id = $2 RETURNING user_id, hull_health, materials_balance, level, updated_at
+UPDATE ships SET materials_balance = materials_balance - $1, revision = revision + 1, updated_at = now() WHERE user_id = $2 RETURNING user_id, hull_health, materials_balance, level, updated_at, revision
 `
 
 type DeductMaterialsParams struct {
@@ -96,12 +166,13 @@ func (q *Queries) DeductMaterials(ctx context.Context, arg DeductMaterialsParams
 		&i.MaterialsBalance,
 		&i.Level,
 		&i.UpdatedAt,
+		&i.Revision,
 	)
 	return i, err
 }
 
 const getByUser = `-- name: GetByUser :one
-SELECT user_id, hull_health, materials_balance, level, updated_at FROM ships WHERE user_id = $1
+SELECT user_id, hull_health, materials_balance, level, updated_at, revision FROM ships WHERE user_id = $1
 `
 
 func (q *Queries) GetByUser(ctx context.Context, userID pgtype.UUID) (Ship, error) {
@@ -113,12 +184,44 @@ func (q *Queries) GetByUser(ctx context.Context, userID pgtype.UUID) (Ship, erro
 		&i.MaterialsBalance,
 		&i.Level,
 		&i.UpdatedAt,
+		&i.Revision,
 	)
 	return i, err
 }
 
+const listAllShips = `-- name: ListAllShips :many
+SELECT user_id, hull_health, materials_balance, level, updated_at, revision FROM ships ORDER BY user_id
+`
+
+func (q *Queries) ListAllShips(ctx context.Context) ([]Ship, error) {
+	rows, err := q.db.Query(ctx, listAllShips)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Ship
+	for rows.Next() {
+		var i Ship
+		if err := rows.Scan(
+			&i.UserID,
+			&i.HullHealth,
+			&i.MaterialsBalance,
+			&i.Level,
+			&i.UpdatedAt,
+			&i.Revision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const repair = `-- name: Repair :one
-UPDATE ships SET hull_health = LEAST(100, hull_health + $3), materials_balance = materials_balance - $2, updated_at = now() WHERE user_id = $1 RETURNING user_id, hull_health, materials_balance, level, updated_at
+UPDATE ships SET hull_health = LEAST(100, hull_health + $3), materials_balance = materials_balance - $2, revision = revision + 1, updated_at = now() WHERE user_id = $1 RETURNING user_id, hull_health, materials_balance, level, updated_at, revision
 `
 
 type RepairParams struct {
@@ -136,6 +239,7 @@ func (q *Queries) Repair(ctx context.Context, arg RepairParams) (Ship, error) {
 		&i.MaterialsBalance,
 		&i.Level,
 		&i.UpdatedAt,
+		&i.Revision,
 	)
 	return i, err
 }

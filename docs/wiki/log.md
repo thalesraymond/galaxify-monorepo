@@ -212,6 +212,10 @@ within-capacity conditions. The HTTP-triggered drain (ADR-0004) remains the
 delivered baseline until implementation ticket #334 ships; recovery evidence
 is #347, DLQ/replay #336, metrics #338.
 
+## [2026-12-17] implement | Scheduled per-database outbox relay (#334)
+
+Implemented [ADR-0016](../adr/0016-scheduled-outbox-relay.md) in `pkg/events` (`DrainResult` / `DrainBatch`), `workers/outbox-relay` (bounded 50-row batches, 20-batch cap, 45s budget, 3 consecutive failure limit with 1s/2s full-jitter backoff, SIGTERM handling, and PostgreSQL integration test), `deploy/aca/jobs/outbox-relay-{user,daily,ship,expedition}.yaml`, and local 60s orchestration in `scripts/dev.mjs`.
+
 ## [2026-12-17] implement | Bounded delayed consumer retries for #325
 
 [ADR-0018](../adr/0018-bounded-consumer-retries.md) records the implemented
@@ -226,5 +230,5 @@ publisher-confirmed retry handoff (`ConfirmedRetryPublisher` via
 `WithRetryChannelOpener` wired in `daily-service`, `ship-service`, and
 `expedition-service`), `ship-service` missing-Ship `pgx.ErrNoRows` wrapped as
 `events.Retryable`, and graceful-shutdown requeue without budget burn.
-Verified across unit tests, all 7 Go workspace modules, and real
+Verified across unit tests, all 8 Go workspace modules, and real
 PostgreSQL + RabbitMQ integration tests (`TestBoundedConsumerRetriesIntegration`).
