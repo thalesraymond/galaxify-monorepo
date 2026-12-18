@@ -432,6 +432,12 @@ cascade-delete their per-user data on receipt.
 | `USER_EMAIL_TAKEN`         | 409         | Email already registered                  |
 | `USER_USERNAME_TAKEN`      | 409         | Username already taken (case-insensitive) |
 | `USER_INVALID_CREDENTIALS` | 401         | Wrong email/password on login or delete   |
+| `USER_RATE_LIMITED`        | 429         | Per-IP rate limit exceeded (`Retry-After`) |
+| `USER_VERIFICATION_RATE_LIMITED` | 429   | Per-user verification resend limit (`Retry-After`) |
+| `USER_VERIFICATION_TOKEN_INVALID` | 400  | Verification token invalid, revoked, or email-mismatched |
+| `USER_VERIFICATION_TOKEN_REUSED` | 409   | Verification token already consumed       |
+| `USER_VERIFICATION_TOKEN_EXPIRED` | 410  | Verification token expired                |
+| `USER_EMAIL_DELIVERY_UNAVAILABLE` | 503  | Verification email provider unavailable   |
 | `AUTH_INVALID_TOKEN`       | 401         | Refresh token invalid, expired, or reused |
 | `AUTH_SERVICE_UNAVAILABLE` | 503         | Refresh-token database/infrastructure failure; retry with the same token |
 | `AUTH_MISSING_HEADER`      | 401         | No Authorization header (middleware)      |
@@ -494,6 +500,8 @@ Retain local EdDSA/JWKS verification under ADR-0003 and the existing 15-minute a
 
 A token denylist, per-request account lookup, per-password-change signing-key rotation, and other immediate access-token revocation mechanisms are outside this ticket. This preserves independent service verification at the explicit cost of a bounded residual access window.
 
+> **SSE stream boundary ([ADR-0021](../adr/0021-authenticated-sse-player-notifications.md), #328 — approved contract, not implemented):** Long-lived SSE streams on `apps/notification-service` inherit this same ≤ 15-minute residual access-token validity boundary (`claims.ExpiresAt.Time`) without introducing a token denylist or `user_db` lookup. Locally, `SessionManager` immediately aborts the browser's active `fetch()` stream on logout, session replacement, or terminal refresh failure.
+
 ### Implementation acceptance and scope
 
 - Prove success revokes refresh tokens from multiple independent families, including the caller, returns no replacement credentials, rejects the old password on subsequent login, and permits login with the new password.
@@ -502,3 +510,16 @@ A token denylist, per-request account lookup, per-password-change signing-key ro
 - Verify an already issued access JWT retains its existing expiry and is rejected when expired; do not equate refresh revocation with immediate access-token invalidation.
 - Update OpenAPI and conformance tests when the endpoint is implemented; keep the Phase-1 username-only `PATCH /users/me` contract unchanged.
 - Password recovery, email verification/change, new password-policy rules, and frontend account-security screens are separate work. Frontend flows belong to #353.
+
+---
+
+## 10. Email verification & abuse controls (#331)
+
+- **Schema (`008_email_verification.sql`):**
+  - `users` adds `email_verified BOOLEAN NOT NULL DEFAULT false` and `email_verified_at TIMESTAMPTZ` (existing accounts migrate unverified without lockout).
+  - `email_verification_tokens` stores `user_id`, normalized `email`, `token_hash` (hex SHA-256 of 256-bit CSPRNG `base64.RawURLEncoding` token; raw tokens are never stored or logged), `expires_at` (24h TTL), `consumed_at`, `revoked_at`, and `created_at`.
+- **Unverified-account capabilities:** Unverified accounts retain Phase 1 signup/login/refresh/logout, `/users/me` (`GET`/`PATCH`/`DELETE`), `#332` `POST /users/me/password`, and downstream gameplay endpoints. `email_verified` and `email_verified_at` are exposed on `UserResponse`, and `email_verified` is included in `pkg/auth.Claims` (subject to the 15-minute residual access-JWT window until expiry or `/auth/refresh`).
+- **Endpoints:**
+  - `POST /users/me/email-verification` (auth-protected): returns `204 No Content` if already verified; otherwise enforces 60s per-user cooldown and 5/hour rolling cap (`429 USER_VERIFICATION_RATE_LIMITED` + `Retry-After`), revokes prior unconsumed tokens, commits the new challenge before calling `mail.Sender`, and deletes the unsent token + returns `503 USER_EMAIL_DELIVERY_UNAVAILABLE` if delivery fails (`202 Accepted` on success).
+  - `POST /auth/email-verification/confirm` (public, `{ "token": "..." }`): atomically locks the token row with `FOR UPDATE`, rejects invalid/revoked/email-mismatched (`400`), reused (`409`), or expired (`410`) tokens, sets `consumed_at`, and marks `users.email_verified = true`, returning `200 OK` (`{ "email_verified": true }`).
+- **IP rate limiting & delivery boundary:** `POST /users` and `POST /auth/email-verification/confirm` apply bounded per-IP token-bucket rate limiting (`10 req/min`, burst `10`, returning `429 USER_RATE_LIMITED` + `Retry-After`). `internal/mail.Sender` supports `MemorySink`, `LocalSink` (`MAIL_PROVIDER=sink`), `SMTPSender` (`MAIL_PROVIDER=smtp`), and `HTTPSender` (`MAIL_PROVIDER=http`) without logging tokens or `VerifyURL`.

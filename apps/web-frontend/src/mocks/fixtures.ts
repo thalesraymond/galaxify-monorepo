@@ -53,6 +53,8 @@ export function createPlayer(overrides: Partial<UserResponse> = {}): UserRespons
     id: FIXED_USER_ID,
     email: 'captain@galaxify.test',
     username: 'captain-logs',
+    email_verified: false,
+    email_verified_at: null,
     created_at: isoAt(-30 * DAY),
     updated_at: FIXED_MOCK_NOW_ISO,
     ...overrides,

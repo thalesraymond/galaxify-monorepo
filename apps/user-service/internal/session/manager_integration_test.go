@@ -85,7 +85,7 @@ func TestIntegrationChangePasswordRevokesAllFamiliesAndPreservesExistingJWTUntil
 	if err != nil {
 		t.Fatal(err)
 	}
-	preChangeJWT, err := auth.IssueAccessTokenAt(priv, "kid-1", uuid.UUID(user.ID.Bytes).String(), user.Email, login1.IssuedAt)
+	preChangeJWT, err := auth.IssueAccessTokenAt(priv, "kid-1", uuid.UUID(user.ID.Bytes).String(), user.Email, user.EmailVerified, login1.IssuedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestIntegrationChangePasswordVsRotateConcurrency(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		delayedJWT, err := auth.IssueAccessTokenAt(priv, "kid-1", rotRes.rot.UserID.String(), rotRes.rot.Email, rotRes.rot.IssuedAt)
+		delayedJWT, err := auth.IssueAccessTokenAt(priv, "kid-1", rotRes.rot.UserID.String(), rotRes.rot.Email, rotRes.rot.EmailVerified, rotRes.rot.IssuedAt)
 		if err != nil {
 			t.Fatal(err)
 		}
