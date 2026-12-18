@@ -248,6 +248,7 @@ publisher-confirmed retry handoff (`ConfirmedRetryPublisher` via
 `events.Retryable`, and graceful-shutdown requeue without budget burn.
 Verified across unit tests, all 8 Go workspace modules, and real
 PostgreSQL + RabbitMQ integration tests (`TestBoundedConsumerRetriesIntegration`).
+
 ## [2026-12-17] specify | Approved (not implemented) authenticated SSE player notifications for #328
 
 [ADR-0021](../adr/0021-authenticated-sse-player-notifications.md) records the
@@ -263,6 +264,7 @@ refetch-on-reconnect with jittered backoff and silent fallback to
 `DownstreamReconciliation`, and disconnect slow clients on a bounded 16-event
 channel. Approved contract, not implemented; delivery belongs to #340 (backend)
 and #349 (frontend).
+
 ## [2026-12-17] specify | Approved (not implemented) Ship progression and zero-hull recovery for #330
 
 [ADR-0023](../adr/0023-ship-progression-and-zero-hull-recovery.md) records the
@@ -277,6 +279,24 @@ repairs, and upgrades remain available at `hull_health == 0`, while
 `EvaluateLaunch` blocks `0`-hull launches with `EXPEDITION_HULL_ZERO` (`422`).
 Phase 1 behavior remains the delivered baseline until #342, #343, and #344
 land.
+
+## [2026-12-17] specify | Approved (not implemented) expedition funding state machine for #323
+
+[ADR-0017](../adr/0017-expedition-funding-state-machine.md) records the approved
+authoritative Expedition funding protocol: `POST /expeditions/launch` inserts
+`FUNDING_PENDING` (`resolve_at = NULL`, provisional cached `success_chance`,
+occupying `expeditions_current_idx`) and stages `expedition.funding_requested`
+(v1). `ship-service` serializes spending against `POST /ships/repair`,
+deduplicates by `expedition_id` in `expedition_funding_ledger`, and settles in
+one atomic conditional debit: emitting `expedition.funding_confirmed` +
+`ship.status_updated` (v2, ADR-0015 revision bump) on success, or
+`expedition.funding_rejected` (`INSUFFICIENT_MATERIALS`, no Ship write/revision
+bump) on insufficient materials. `IN_FLIGHT` anchors `resolve_at` at
+confirmation time and overwrites `success_chance` from authoritative
+`hull_health`; `FUNDING_REJECTED` frees the active slot without triggering
+`EXPEDITION_COOLDOWN`. Phase 1 immediate `IN_FLIGHT` launch remains the
+delivered baseline until #335 (`ship-service`), #348 (`expedition-service` /
+`expedition-worker`), and #355 (`web-frontend`) ship.
 
 ## [2026-12-17] specify | Approved (not implemented) cooperative Fleet goals and membership (#333)
 
