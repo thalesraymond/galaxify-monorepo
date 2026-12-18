@@ -39,6 +39,7 @@ bin/
 
 # Local real-stack supervisor runtime state (PID file for `make dev-down`).
 .dev/
+.mail-sink/
 
 # Node / frontend build and test output
 node_modules/
