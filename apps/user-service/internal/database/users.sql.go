@@ -22,7 +22,7 @@ func (q *Queries) DeleteUserByID(ctx context.Context, id pgtype.UUID) error {
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, username, password_hash, created_at, updated_at FROM users
+SELECT id, email, username, password_hash, created_at, updated_at, email_verified, email_verified_at FROM users
 WHERE email = $1
 `
 
@@ -36,12 +36,14 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.PasswordHash,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.EmailVerified,
+		&i.EmailVerifiedAt,
 	)
 	return i, err
 }
 
 const getUserByEmailForUpdate = `-- name: GetUserByEmailForUpdate :one
-SELECT id, email, username, password_hash, created_at, updated_at FROM users
+SELECT id, email, username, password_hash, created_at, updated_at, email_verified, email_verified_at FROM users
 WHERE email = $1
 FOR UPDATE
 `
@@ -56,12 +58,14 @@ func (q *Queries) GetUserByEmailForUpdate(ctx context.Context, email string) (Us
 		&i.PasswordHash,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.EmailVerified,
+		&i.EmailVerifiedAt,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, email, username, password_hash, created_at, updated_at FROM users
+SELECT id, email, username, password_hash, created_at, updated_at, email_verified, email_verified_at FROM users
 WHERE id = $1
 `
 
@@ -75,12 +79,14 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
 		&i.PasswordHash,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.EmailVerified,
+		&i.EmailVerifiedAt,
 	)
 	return i, err
 }
 
 const getUserByIDForUpdate = `-- name: GetUserByIDForUpdate :one
-SELECT id, email, username, password_hash, created_at, updated_at FROM users
+SELECT id, email, username, password_hash, created_at, updated_at, email_verified, email_verified_at FROM users
 WHERE id = $1
 FOR UPDATE
 `
@@ -95,6 +101,8 @@ func (q *Queries) GetUserByIDForUpdate(ctx context.Context, id pgtype.UUID) (Use
 		&i.PasswordHash,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.EmailVerified,
+		&i.EmailVerifiedAt,
 	)
 	return i, err
 }
@@ -102,7 +110,7 @@ func (q *Queries) GetUserByIDForUpdate(ctx context.Context, id pgtype.UUID) (Use
 const insertUser = `-- name: InsertUser :one
 INSERT INTO users (id, email, username, password_hash)
 VALUES ($1, $2, $3, $4)
-RETURNING id, email, username, password_hash, created_at, updated_at
+RETURNING id, email, username, password_hash, created_at, updated_at, email_verified, email_verified_at
 `
 
 type InsertUserParams struct {
@@ -127,15 +135,38 @@ func (q *Queries) InsertUser(ctx context.Context, arg InsertUserParams) (User, e
 		&i.PasswordHash,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.EmailVerified,
+		&i.EmailVerifiedAt,
 	)
 	return i, err
+}
+
+const markUserEmailVerified = `-- name: MarkUserEmailVerified :execrows
+UPDATE users
+SET email_verified = true,
+    email_verified_at = COALESCE(email_verified_at, now()),
+    updated_at = now()
+WHERE id = $1 AND email = $2
+`
+
+type MarkUserEmailVerifiedParams struct {
+	ID    pgtype.UUID
+	Email string
+}
+
+func (q *Queries) MarkUserEmailVerified(ctx context.Context, arg MarkUserEmailVerifiedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markUserEmailVerified, arg.ID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateUserUsername = `-- name: UpdateUserUsername :one
 UPDATE users
 SET username = $1, updated_at = now()
 WHERE id = $2
-RETURNING id, email, username, password_hash, created_at, updated_at
+RETURNING id, email, username, password_hash, created_at, updated_at, email_verified, email_verified_at
 `
 
 type UpdateUserUsernameParams struct {
@@ -153,6 +184,8 @@ func (q *Queries) UpdateUserUsername(ctx context.Context, arg UpdateUserUsername
 		&i.PasswordHash,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.EmailVerified,
+		&i.EmailVerifiedAt,
 	)
 	return i, err
 }

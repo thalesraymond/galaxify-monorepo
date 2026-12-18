@@ -248,3 +248,32 @@ publisher-confirmed retry handoff (`ConfirmedRetryPublisher` via
 `events.Retryable`, and graceful-shutdown requeue without budget burn.
 Verified across unit tests, all 8 Go workspace modules, and real
 PostgreSQL + RabbitMQ integration tests (`TestBoundedConsumerRetriesIntegration`).
+## [2026-12-17] specify | Approved (not implemented) authenticated SSE player notifications for #328
+
+[ADR-0021](../adr/0021-authenticated-sse-player-notifications.md) records the
+approved contract for one-way Player event streaming: `fetch()` +
+`ReadableStream` SSE (no WebSockets, no native `EventSource`, zero URL tokens)
+hosted on a dedicated stateless `apps/notification-service`
+(`GET /events/stream`), using per-replica exclusive auto-delete RabbitMQ queues
+(`notifications.replica.<instance-id>`, no `x-dead-letter-exchange`) bound to
+`galaxify.events`. Streams authenticate via `sharedhttp.AuthHandshake.RequireAuth`
+(EdDSA/JWKS, ≤ 15-min residual validity aligned with #332), enforce `sub`
+isolation, emit non-authoritative `player.changed` hints, use
+refetch-on-reconnect with jittered backoff and silent fallback to
+`DownstreamReconciliation`, and disconnect slow clients on a bounded 16-event
+channel. Approved contract, not implemented; delivery belongs to #340 (backend)
+and #349 (frontend).
+## [2026-12-17] specify | Approved (not implemented) Ship progression and zero-hull recovery for #330
+
+[ADR-0023](../adr/0023-ship-progression-and-zero-hull-recovery.md) records the
+approved contract for Ship progression, budgeted repairs, and zero-hull
+recovery: `POST /ships/upgrade` raises `level` (`1..5`) by `+1` via direct
+material spending (`50 * 2^(level - 1)`), granting `+5%` multiplicative
+Expedition success bonus per level above `1` (capped at `0.95`). `POST
+/ships/repair` retains `[3..8]` randomized hull restoration per material, adds
+optional `{"materials_budget": N}` (preserving empty-body compatibility), and
+stops rolling at `hull == 100` without deducting unspent budget. Dailies,
+repairs, and upgrades remain available at `hull_health == 0`, while
+`EvaluateLaunch` blocks `0`-hull launches with `EXPEDITION_HULL_ZERO` (`422`).
+Phase 1 behavior remains the delivered baseline until #342, #343, and #344
+land.

@@ -56,7 +56,7 @@ func newShipTestTokenSigner(t *testing.T) *shipTestTokenSigner {
 
 func (s *shipTestTokenSigner) token(t *testing.T, userID string) string {
 	t.Helper()
-	token, err := auth.IssueAccessToken(s.priv, s.kid, userID, "")
+	token, err := auth.IssueAccessToken(s.priv, s.kid, userID, "", true)
 	if err != nil {
 		t.Fatalf("issue access token: %v", err)
 	}

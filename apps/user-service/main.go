@@ -17,8 +17,11 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/handler"
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/mail"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/outbox"
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/ratelimit"
 	usersession "github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/session"
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/verification"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/rabbitmq"
@@ -112,12 +115,30 @@ func run(logger *slog.Logger) error {
 
 	tokenIssuer := handler.NewTokenIssuer(priv, jwtKey.Kid, db)
 
+	mailSender, err := mail.NewSenderFromEnv()
+	if err != nil {
+		return fmt.Errorf("configure mail sender: %w", err)
+	}
+	appBaseURL := envOr("APP_BASE_URL", "http://localhost:5173")
+	verificationSvc := verification.NewService(
+		pool,
+		func(tx pgx.Tx) verification.Store { return database.New(tx) },
+		db,
+		mailSender,
+		appBaseURL,
+		logger,
+	)
+	signupLimiter := ratelimit.NewIPLimiter(10, 10, 10_000)
+	confirmLimiter := ratelimit.NewIPLimiter(10, 10, 10_000)
+
 	registrationHandler := handler.NewRegistrationHandler(
 		pool,
 		func(tx pgx.Tx) handler.RegistrationStore { return database.New(tx) },
 		tokenIssuer,
 		logger,
 	)
+	registrationHandler.SetVerifier(verificationSvc)
+	registrationHandler.SetRateLimiter(signupLimiter)
 	registrationHandler.RegisterRoutes(mux)
 
 	sessionManager := usersession.NewManager(pool, func(tx pgx.Tx) usersession.Store { return database.New(tx) })
@@ -142,6 +163,9 @@ func run(logger *slog.Logger) error {
 		logger,
 	)
 	meHandler.RegisterMeRoutes(mux)
+
+	verificationHandler := handler.NewVerificationHandler(verificationSvc, authHandshake, confirmLimiter, logger)
+	verificationHandler.RegisterRoutes(mux)
 
 	outboxDrainer := events.NewOutboxDrainer(func(ctx context.Context) (events.OutboxBatch, error) {
 		tx, err := pool.Begin(ctx)

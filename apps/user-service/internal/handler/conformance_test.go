@@ -20,7 +20,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/ratelimit"
 	usersession "github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/session"
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/verification"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/httpcontract"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
@@ -38,11 +40,12 @@ type userConformanceHarness struct {
 	sessionManager *mockSessionManager
 	me             *mockMeStore
 	refreshToken   *mockRefreshTokenStore
+	verification   *mockVerificationService
 }
 
 func (h *userConformanceHarness) token(t *testing.T, userID string) string {
 	t.Helper()
-	token, err := auth.IssueAccessToken(h.priv, h.kid, userID, "user@example.com")
+	token, err := auth.IssueAccessToken(h.priv, h.kid, userID, "user@example.com", false)
 	if err != nil {
 		t.Fatalf("issue access token: %v", err)
 	}
@@ -105,6 +108,7 @@ func newUserConformance(t *testing.T) *userConformanceHarness {
 			return database.RefreshToken{}, nil
 		},
 	}
+	verificationSvc := &mockVerificationService{}
 
 	tokenIssuer := NewTokenIssuer(priv, kid, refreshToken)
 	authHandshake := sharedhttp.NewAuthHandshake(auth.NewStaticJWKSCache(kid, pub))
@@ -116,10 +120,11 @@ func newUserConformance(t *testing.T) *userConformanceHarness {
 	NewSessionHandler(sessionManager, tokenIssuer, logger).RegisterRoutes(mux)
 	NewJWKSHandler(priv, kid, logger).RegisterRoutes(mux)
 	NewMeHandler(me, starter, func(pgx.Tx) MeStore { return me }, sessionManager, authHandshake, logger).RegisterMeRoutes(mux)
+	NewVerificationHandler(verificationSvc, authHandshake, ratelimit.NewIPLimiter(10, 10, 100), logger).RegisterRoutes(mux)
 
 	return &userConformanceHarness{
 		mux: mux, router: sharedhttp.RequestIDMiddleware(mux), priv: priv, kid: kid,
-		registration: registration, sessionManager: sessionManager, me: me, refreshToken: refreshToken,
+		registration: registration, sessionManager: sessionManager, me: me, refreshToken: refreshToken, verification: verificationSvc,
 	}
 }
 
@@ -131,10 +136,12 @@ func TestOpenAPIConformance(t *testing.T) {
 		{Method: http.MethodPost, Path: "/auth/login"},
 		{Method: http.MethodPost, Path: "/auth/refresh"},
 		{Method: http.MethodPost, Path: "/auth/logout"},
+		{Method: http.MethodPost, Path: "/auth/email-verification/confirm"},
 		{Method: http.MethodGet, Path: "/.well-known/jwks.json"},
 		{Method: http.MethodGet, Path: "/users/me"},
 		{Method: http.MethodPatch, Path: "/users/me"},
 		{Method: http.MethodDelete, Path: "/users/me"},
+		{Method: http.MethodPost, Path: "/users/me/email-verification"},
 		{Method: http.MethodPost, Path: "/users/me/password"},
 	}
 
@@ -308,6 +315,68 @@ func TestOpenAPIConformance(t *testing.T) {
 			wantStatus: http.StatusInternalServerError,
 		},
 		{name: "delete me missing auth", method: http.MethodDelete, target: "/users/me", body: `{"password":"secret123"}`, noAuth: true, wantStatus: http.StatusUnauthorized},
+		{name: "resend email verification", method: http.MethodPost, target: "/users/me/email-verification", wantStatus: http.StatusAccepted},
+		{
+			name: "resend email verification already verified", method: http.MethodPost, target: "/users/me/email-verification",
+			configure: func(h *userConformanceHarness) {
+				h.verification.resend = func(context.Context, pgtype.UUID) error { return verification.ErrAlreadyVerified }
+			},
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name: "resend email verification rate limited", method: http.MethodPost, target: "/users/me/email-verification",
+			configure: func(h *userConformanceHarness) {
+				h.verification.resend = func(context.Context, pgtype.UUID) error {
+					return &verification.RateLimitError{RetryAfterSeconds: 30}
+				}
+			},
+			wantStatus:    http.StatusTooManyRequests,
+			wantErrorCode: "USER_VERIFICATION_RATE_LIMITED",
+		},
+		{
+			name: "resend email verification delivery unavailable", method: http.MethodPost, target: "/users/me/email-verification",
+			configure: func(h *userConformanceHarness) {
+				h.verification.resend = func(context.Context, pgtype.UUID) error { return verification.ErrDeliveryUnavailable }
+			},
+			wantStatus:    http.StatusServiceUnavailable,
+			wantErrorCode: "USER_EMAIL_DELIVERY_UNAVAILABLE",
+		},
+		{name: "resend email verification missing auth", method: http.MethodPost, target: "/users/me/email-verification", noAuth: true, wantStatus: http.StatusUnauthorized},
+		{
+			name: "confirm email verification", method: http.MethodPost, target: "/auth/email-verification/confirm",
+			body: `{"token":"valid-token"}`, noAuth: true, wantStatus: http.StatusOK,
+		},
+		{
+			name: "confirm email verification invalid", method: http.MethodPost, target: "/auth/email-verification/confirm",
+			body: `{"token":"bad-token"}`, noAuth: true,
+			configure: func(h *userConformanceHarness) {
+				h.verification.confirm = func(context.Context, string) error { return verification.ErrTokenInvalid }
+			},
+			wantStatus:    http.StatusBadRequest,
+			wantErrorCode: "USER_VERIFICATION_TOKEN_INVALID",
+		},
+		{
+			name: "confirm email verification reused", method: http.MethodPost, target: "/auth/email-verification/confirm",
+			body: `{"token":"reused-token"}`, noAuth: true,
+			configure: func(h *userConformanceHarness) {
+				h.verification.confirm = func(context.Context, string) error { return verification.ErrTokenReused }
+			},
+			wantStatus:    http.StatusConflict,
+			wantErrorCode: "USER_VERIFICATION_TOKEN_REUSED",
+		},
+		{
+			name: "confirm email verification expired", method: http.MethodPost, target: "/auth/email-verification/confirm",
+			body: `{"token":"expired-token"}`, noAuth: true,
+			configure: func(h *userConformanceHarness) {
+				h.verification.confirm = func(context.Context, string) error { return verification.ErrTokenExpired }
+			},
+			wantStatus:    http.StatusGone,
+			wantErrorCode: "USER_VERIFICATION_TOKEN_EXPIRED",
+		},
+		{
+			name: "confirm email verification validation error", method: http.MethodPost, target: "/auth/email-verification/confirm",
+			body: `{}`, noAuth: true, wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
 		{
 			name: "change password", method: http.MethodPost, target: "/users/me/password",
 			body:       `{"current_password":"secret123","new_password":"newsecret123"}`,

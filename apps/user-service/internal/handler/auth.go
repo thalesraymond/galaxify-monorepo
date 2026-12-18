@@ -1,12 +1,36 @@
 package handler
 
+import (
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+)
+
 // userResponse is the shared on-the-wire shape for a user resource.
 type userResponse struct {
-	ID        string `json:"id"`
-	Email     string `json:"email"`
-	Username  string `json:"username"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	ID              string  `json:"id"`
+	Email           string  `json:"email"`
+	Username        string  `json:"username"`
+	EmailVerified   bool    `json:"email_verified"`
+	EmailVerifiedAt *string `json:"email_verified_at"`
+	CreatedAt       string  `json:"created_at"`
+	UpdatedAt       string  `json:"updated_at"`
+}
+
+func userToResponse(user database.User) userResponse {
+	var verifiedAt *string
+	if user.EmailVerifiedAt.Valid {
+		ts := formatTimestamp(user.EmailVerifiedAt.Time)
+		verifiedAt = &ts
+	}
+	return userResponse{
+		ID:              sharedhttp.UUIDToString(user.ID),
+		Email:           user.Email,
+		Username:        user.Username,
+		EmailVerified:   user.EmailVerified,
+		EmailVerifiedAt: verifiedAt,
+		CreatedAt:       formatTimestamp(user.CreatedAt.Time),
+		UpdatedAt:       formatTimestamp(user.UpdatedAt.Time),
+	}
 }
 
 // authSessionResponse is the shared success envelope for signup, login, and

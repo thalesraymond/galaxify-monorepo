@@ -21,24 +21,29 @@ func TestIssueAndVerifyAccessToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tokenString, err := IssueAccessToken(priv, "key-1", "user-123", "a@example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
+	for _, verified := range []bool{false, true} {
+		tokenString, err := IssueAccessToken(priv, "key-1", "user-123", "a@example.com", verified)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	claims, err := VerifyAccessToken(priv.Public(), tokenString)
-	if err != nil {
-		t.Fatal(err)
-	}
+		claims, err := VerifyAccessToken(priv.Public(), tokenString)
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	if claims.Subject != "user-123" {
-		t.Errorf("sub = %q, want user-123", claims.Subject)
-	}
-	if claims.Email != "a@example.com" {
-		t.Errorf("email = %q, want a@example.com", claims.Email)
-	}
-	if claims.Issuer != issuer {
-		t.Errorf("iss = %q, want %q", claims.Issuer, issuer)
+		if claims.Subject != "user-123" {
+			t.Errorf("sub = %q, want user-123", claims.Subject)
+		}
+		if claims.Email != "a@example.com" {
+			t.Errorf("email = %q, want a@example.com", claims.Email)
+		}
+		if claims.EmailVerified != verified {
+			t.Errorf("email_verified = %v, want %v", claims.EmailVerified, verified)
+		}
+		if claims.Issuer != issuer {
+			t.Errorf("iss = %q, want %q", claims.Issuer, issuer)
+		}
 	}
 }
 
@@ -53,7 +58,7 @@ func TestVerifyAccessTokenExpired(t *testing.T) {
 	AccessTokenLifetime = 0
 	defer func() { AccessTokenLifetime = oldLifetime }()
 
-	tokenString, err := IssueAccessToken(priv, "key-1", "user-123", "a@example.com")
+	tokenString, err := IssueAccessToken(priv, "key-1", "user-123", "a@example.com", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +82,7 @@ func TestIssueAccessTokenAtBoundsResidualValidity(t *testing.T) {
 
 	// Token issued 14 minutes ago still has 1 minute left.
 	almostExpiredAt := time.Now().Add(-AccessTokenLifetime + time.Minute).Truncate(time.Second)
-	validToken, err := IssueAccessTokenAt(priv, "key-1", "user-123", "a@example.com", almostExpiredAt)
+	validToken, err := IssueAccessTokenAt(priv, "key-1", "user-123", "a@example.com", false, almostExpiredAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +100,7 @@ func TestIssueAccessTokenAtBoundsResidualValidity(t *testing.T) {
 
 	// Token issued just over AccessTokenLifetime ago fails at expiry.
 	expiredAt := time.Now().Add(-AccessTokenLifetime - 2*time.Second).Truncate(time.Second)
-	expiredToken, err := IssueAccessTokenAt(priv, "key-1", "user-123", "a@example.com", expiredAt)
+	expiredToken, err := IssueAccessTokenAt(priv, "key-1", "user-123", "a@example.com", false, expiredAt)
 	if err != nil {
 		t.Fatal(err)
 	}
