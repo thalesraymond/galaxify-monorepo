@@ -21,6 +21,10 @@ WHERE id = $1;
 DELETE FROM refresh_tokens
 WHERE family_id = $1;
 
+-- name: DeleteRefreshTokensByUserID :exec
+DELETE FROM refresh_tokens
+WHERE user_id = $1;
+
 -- name: DeleteExpiredRefreshTokens :exec
 DELETE FROM refresh_tokens
 WHERE expires_at < now();

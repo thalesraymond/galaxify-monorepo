@@ -42,6 +42,11 @@ export type DeleteMeRequest = {
     password: string;
 };
 
+export type ChangePasswordRequest = {
+    current_password: string;
+    new_password: string;
+};
+
 export type UserResponse = {
     id: string;
     email: string;
@@ -484,3 +489,48 @@ export type UserUpdateMeResponses = {
 };
 
 export type UserUpdateMeResponse = UserUpdateMeResponses[keyof UserUpdateMeResponses];
+
+export type UserChangePasswordData = {
+    body: ChangePasswordRequest;
+    headers?: {
+        /**
+         * Optional client-supplied correlation ID. When absent the middleware
+         * generates a UUID v4. Echoed back on the response.
+         *
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/users/me/password';
+};
+
+export type UserChangePasswordErrors = {
+    /**
+     * The request is not authenticated. Codes: AUTH_MISSING_HEADER, AUTH_INVALID_TOKEN, AUTH_MISSING_KID, AUTH_UNKNOWN_KID, USER_INVALID_CREDENTIALS.
+     */
+    401: ErrorResponse;
+    /**
+     * Request validation failed. `details.field_errors` is populated; the malformed-JSON field is `body`.
+     */
+    422: ErrorResponse;
+    /**
+     * Unexpected server error. Code INTERNAL_ERROR.
+     */
+    500: ErrorResponse;
+    /**
+     * Any error not covered by a more specific response.
+     */
+    default: ErrorResponse;
+};
+
+export type UserChangePasswordError = UserChangePasswordErrors[keyof UserChangePasswordErrors];
+
+export type UserChangePasswordResponses = {
+    /**
+     * Password changed and all refresh sessions revoked. No body or replacement tokens.
+     */
+    204: void;
+};
+
+export type UserChangePasswordResponse = UserChangePasswordResponses[keyof UserChangePasswordResponses];
