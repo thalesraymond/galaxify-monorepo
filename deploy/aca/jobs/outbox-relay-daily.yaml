@@ -1,0 +1,37 @@
+properties:
+  environmentId: ${ACA_ENVIRONMENT_ID}
+  configuration:
+    triggerType: Schedule
+    replicaTimeout: 60
+    replicaRetryLimit: 1
+    scheduleTriggerConfig:
+      cronExpression: "* * * * *"
+      parallelism: 1
+      replicaCompletionCount: 1
+    secrets:
+      - name: daily-db-url
+        value: ${DAILY_DATABASE_URL}
+      - name: rabbitmq-url
+        value: ${RABBITMQ_URL}
+  template:
+    containers:
+      - name: outbox-relay
+        image: ${OUTBOX_RELAY_IMAGE}
+        resources:
+          cpu: 0.25
+          memory: 0.5Gi
+        env:
+          - name: SERVICE_NAME
+            value: daily
+          - name: DATABASE_URL
+            secretRef: daily-db-url
+          - name: RABBITMQ_URL
+            secretRef: rabbitmq-url
+          - name: OUTBOX_BATCH_SIZE
+            value: "50"
+          - name: OUTBOX_MAX_BATCHES
+            value: "20"
+          - name: OUTBOX_EXECUTION_BUDGET
+            value: "45s"
+          - name: OUTBOX_MAX_CONSECUTIVE_FAILURES
+            value: "3"
