@@ -11,6 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countPendingOutbox = `-- name: CountPendingOutbox :one
+SELECT COUNT(*)::bigint FROM outbox WHERE status = 'PENDING'
+`
+
+func (q *Queries) CountPendingOutbox(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countPendingOutbox)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const insertOutbox = `-- name: InsertOutbox :exec
 INSERT INTO outbox (event_id, event_type, payload, request_id)
 VALUES ($1, $2, $3, $4)

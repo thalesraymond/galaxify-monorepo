@@ -57,6 +57,17 @@ export const workerDefinitions = [
   { name: 'expedition-worker', dir: 'workers/expedition-worker' },
 ]
 
+export const outboxRelayDefinition = { name: 'outbox-relay', dir: 'workers/outbox-relay' }
+
+export const outboxRelayTargets = serviceDefinitions.map((service) => {
+  const shortName = service.name.replace(/-service$/, '')
+  return {
+    name: `outbox-relay-${shortName}`,
+    serviceName: shortName,
+    databaseUrl: service.databaseUrl,
+  }
+})
+
 export const apiPorts = serviceDefinitions.map((service) => service.port)
 export const vitePort = 5173
 export const infrastructurePorts = [5431, 5432, 5433, 5434, 5672, 15672]
@@ -204,12 +215,18 @@ export async function waitForHttp(
 class ProcessSupervisor {
   constructor() {
     this.children = new Map()
+    this.timers = []
     this.shuttingDown = false
     this.failure = undefined
     this.resolveRun = undefined
     this.done = new Promise((resolveDone) => {
       this.resolveRun = resolveDone
     })
+  }
+
+  addTimer(timer) {
+    this.timers.push(timer)
+    return timer
   }
 
   run(name, { command, args = [], cwd = repoRoot, env = process.env, critical = true }) {
@@ -254,6 +271,10 @@ class ProcessSupervisor {
 
   async stopAll() {
     this.shuttingDown = true
+    for (const timer of this.timers) {
+      clearInterval(timer)
+    }
+    this.timers = []
     for (const [name, entry] of this.children) {
       log(`stopping ${name}`)
       terminateGroup(entry.pid)
@@ -397,9 +418,34 @@ async function buildBinary(definition) {
 }
 
 async function buildAll() {
-  for (const definition of [...serviceDefinitions, ...workerDefinitions]) {
+  for (const definition of [...serviceDefinitions, ...workerDefinitions, outboxRelayDefinition]) {
     await buildBinary(definition)
   }
+}
+
+function scheduleOutboxRelays(supervisor, { intervalMs = 60_000 } = {}) {
+  const relayBinary = join(repoRoot, outboxRelayDefinition.dir, 'bin', outboxRelayDefinition.name)
+  const triggerAll = () => {
+    if (supervisor.shuttingDown) {
+      return
+    }
+    for (const target of outboxRelayTargets) {
+      if (supervisor.children.has(target.name)) {
+        continue
+      }
+      supervisor.run(target.name, {
+        command: relayBinary,
+        critical: false,
+        env: {
+          ...process.env,
+          SERVICE_NAME: target.serviceName,
+          DATABASE_URL: target.databaseUrl,
+        },
+      })
+    }
+  }
+  triggerAll()
+  supervisor.addTimer(setInterval(triggerAll, intervalMs))
 }
 
 async function writePidFile(supervisor) {
@@ -493,7 +539,8 @@ async function dev({ skipInfra = false } = {}) {
       command: join(repoRoot, worker.dir, 'bin', worker.name),
     })
   }
-  log('workers started')
+  scheduleOutboxRelays(supervisor)
+  log('workers and scheduled outbox relays started')
 
   supervisor.run('vite', {
     command: 'npm',

@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -112,10 +113,41 @@ func (drainer *OutboxDrainer) DrainAfterRequest(next http.Handler, maxRows int32
 	})
 }
 
+// DrainResult reports the outcome of one bounded outbox batch drain.
+type DrainResult struct {
+	Claimed   int
+	Published int
+	Failed    int
+	Err       error
+}
+
+// Empty reports whether the batch completed with no pending rows claimed.
+func (r DrainResult) Empty() bool {
+	return r.Err == nil && r.Claimed == 0
+}
+
+// Succeeded reports whether the batch completed without transaction or publication errors.
+func (r DrainResult) Succeeded() bool {
+	return r.Err == nil && r.Failed == 0
+}
+
+// HasFailure reports whether the batch encountered a transaction error or any publication failure.
+func (r DrainResult) HasFailure() bool {
+	return r.Err != nil || r.Failed > 0
+}
+
+const rollbackTimeout = 2 * time.Second
+
 // Drain publishes up to maxRows pending events and marks acknowledged rows.
 func (drainer *OutboxDrainer) Drain(ctx context.Context, maxRows int32) {
+	_ = drainer.DrainBatch(ctx, maxRows)
+}
+
+// DrainBatch publishes up to maxRows pending events, marks acknowledged rows,
+// and returns the structured batch outcome for retry and capacity decisions.
+func (drainer *OutboxDrainer) DrainBatch(ctx context.Context, maxRows int32) DrainResult {
 	if maxRows <= 0 {
-		return
+		return DrainResult{}
 	}
 	drainer.mu.Lock()
 	defer drainer.mu.Unlock()
@@ -123,27 +155,39 @@ func (drainer *OutboxDrainer) Drain(ctx context.Context, maxRows int32) {
 	batch, err := drainer.beginBatch(ctx)
 	if err != nil {
 		drainer.logger.WarnContext(ctx, "begin outbox drain transaction", "error", err)
-		return
+		return DrainResult{Err: fmt.Errorf("begin outbox drain transaction: %w", err)}
 	}
-	defer func() { _ = batch.Rollback(ctx) }()
+	defer func() {
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		_ = batch.Rollback(rollbackCtx)
+	}()
 
 	records, err := batch.ListPending(ctx, maxRows)
 	if err != nil {
 		drainer.logger.WarnContext(ctx, "list pending outbox events", "error", err)
-		return
+		return DrainResult{Err: fmt.Errorf("list pending outbox events: %w", err)}
 	}
+
+	result := DrainResult{Claimed: len(records)}
 	for _, record := range records {
 		publishCtx := sharedhttp.WithRequestID(ctx, record.RequestID)
 		if err := drainer.publisher.Publish(publishCtx, record.EventType, record.Payload, WithEventID(record.EventID), WithOccurredAt(record.OccurredAt)); err != nil {
 			drainer.logger.WarnContext(ctx, "publish outbox event", "event_id", record.EventID, "event_type", record.EventType, "error", err)
+			result.Failed++
 			continue
 		}
 		if err := batch.MarkPublished(ctx, record.ID); err != nil {
 			drainer.logger.WarnContext(ctx, "mark outbox event published", "event_id", record.EventID, "error", err)
-			return
+			result.Err = fmt.Errorf("mark outbox event published: %w", err)
+			return result
 		}
+		result.Published++
 	}
 	if err := batch.Commit(ctx); err != nil {
 		drainer.logger.WarnContext(ctx, "commit outbox drain transaction", "error", err)
+		result.Err = fmt.Errorf("commit outbox drain transaction: %w", err)
+		return result
 	}
+	return result
 }
