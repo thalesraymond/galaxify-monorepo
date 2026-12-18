@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.0](https://github.com/thalesraymond/galaxify-monorepo/compare/expedition-service-v1.0.0...expedition-service-v1.1.0) (2026-12-18)
+
+
+### Features
+
+* **events:** add bounded delayed retries for transient consumer failures ([#325](https://github.com/thalesraymond/galaxify-monorepo/issues/325)) ([#384](https://github.com/thalesraymond/galaxify-monorepo/issues/384)) ([28ace85](https://github.com/thalesraymond/galaxify-monorepo/commit/28ace857c34bfaa4798514b2f8b6fd3a6db78538))
+* **ship,expedition:** reject stale ship snapshots using aggregate revisions ([#324](https://github.com/thalesraymond/galaxify-monorepo/issues/324)) ([#387](https://github.com/thalesraymond/galaxify-monorepo/issues/387)) ([14e7466](https://github.com/thalesraymond/galaxify-monorepo/commit/14e74664a09ef7046431659697f038d6f1799ec7))
+* **telemetry:** propagate W3C trace context through HTTP, outbox, and RabbitMQ ([#326](https://github.com/thalesraymond/galaxify-monorepo/issues/326)) ([#385](https://github.com/thalesraymond/galaxify-monorepo/issues/385)) ([22ca18c](https://github.com/thalesraymond/galaxify-monorepo/commit/22ca18c464dbb90e56233cca0137eeff4fbdd631))
+* **user-service:** implement email verification with abuse controls ([#331](https://github.com/thalesraymond/galaxify-monorepo/issues/331)) ([#392](https://github.com/thalesraymond/galaxify-monorepo/issues/392)) ([27a2333](https://github.com/thalesraymond/galaxify-monorepo/commit/27a2333fe04359dc00b14012bfd1e17458dc9718))
+
 ## 1.0.0 (2026-09-18)
 
 

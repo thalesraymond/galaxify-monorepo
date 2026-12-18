@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.0](https://github.com/thalesraymond/galaxify-monorepo/compare/pkg-v1.0.0...pkg-v1.1.0) (2026-12-18)
+
+
+### Features
+
+* **auth:** implement overlapping signing-key rotation ([#327](https://github.com/thalesraymond/galaxify-monorepo/issues/327)) ([#388](https://github.com/thalesraymond/galaxify-monorepo/issues/388)) ([5cdc5b7](https://github.com/thalesraymond/galaxify-monorepo/commit/5cdc5b7f540e54c1bf2eae9d6fbde73c92c3828f))
+* **events:** add bounded delayed retries for transient consumer failures ([#325](https://github.com/thalesraymond/galaxify-monorepo/issues/325)) ([#384](https://github.com/thalesraymond/galaxify-monorepo/issues/384)) ([28ace85](https://github.com/thalesraymond/galaxify-monorepo/commit/28ace857c34bfaa4798514b2f8b6fd3a6db78538))
+* **outbox:** implement scheduled per-database outbox relay ([#334](https://github.com/thalesraymond/galaxify-monorepo/issues/334)) ([#395](https://github.com/thalesraymond/galaxify-monorepo/issues/395)) ([db67575](https://github.com/thalesraymond/galaxify-monorepo/commit/db675759120608492932eb37ad18cb67c25cddba))
+* **ship,expedition:** reject stale ship snapshots using aggregate revisions ([#324](https://github.com/thalesraymond/galaxify-monorepo/issues/324)) ([#387](https://github.com/thalesraymond/galaxify-monorepo/issues/387)) ([14e7466](https://github.com/thalesraymond/galaxify-monorepo/commit/14e74664a09ef7046431659697f038d6f1799ec7))
+* **telemetry:** propagate W3C trace context through HTTP, outbox, and RabbitMQ ([#326](https://github.com/thalesraymond/galaxify-monorepo/issues/326)) ([#385](https://github.com/thalesraymond/galaxify-monorepo/issues/385)) ([22ca18c](https://github.com/thalesraymond/galaxify-monorepo/commit/22ca18c464dbb90e56233cca0137eeff4fbdd631))
+* **user-service:** implement email verification with abuse controls ([#331](https://github.com/thalesraymond/galaxify-monorepo/issues/331)) ([#392](https://github.com/thalesraymond/galaxify-monorepo/issues/392)) ([27a2333](https://github.com/thalesraymond/galaxify-monorepo/commit/27a2333fe04359dc00b14012bfd1e17458dc9718))
+* **user-service:** implement secure password change and session revocation ([#332](https://github.com/thalesraymond/galaxify-monorepo/issues/332)) ([#393](https://github.com/thalesraymond/galaxify-monorepo/issues/393)) ([382b90f](https://github.com/thalesraymond/galaxify-monorepo/commit/382b90f844858eb59e64b41b67dbd43269f533ac))
+
 ## 1.0.0 (2026-09-18)
 
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.3.0](https://github.com/thalesraymond/galaxify-monorepo/compare/web-frontend-v1.2.0...web-frontend-v1.3.0) (2026-12-18)
+
+
+### Features
+
+* **auth:** implement overlapping signing-key rotation ([#327](https://github.com/thalesraymond/galaxify-monorepo/issues/327)) ([#388](https://github.com/thalesraymond/galaxify-monorepo/issues/388)) ([5cdc5b7](https://github.com/thalesraymond/galaxify-monorepo/commit/5cdc5b7f540e54c1bf2eae9d6fbde73c92c3828f))
+* **user-service:** implement email verification with abuse controls ([#331](https://github.com/thalesraymond/galaxify-monorepo/issues/331)) ([#392](https://github.com/thalesraymond/galaxify-monorepo/issues/392)) ([27a2333](https://github.com/thalesraymond/galaxify-monorepo/commit/27a2333fe04359dc00b14012bfd1e17458dc9718))
+* **user-service:** implement secure password change and session revocation ([#332](https://github.com/thalesraymond/galaxify-monorepo/issues/332)) ([#393](https://github.com/thalesraymond/galaxify-monorepo/issues/393)) ([382b90f](https://github.com/thalesraymond/galaxify-monorepo/commit/382b90f844858eb59e64b41b67dbd43269f533ac))
+
 ## [1.2.0](https://github.com/thalesraymond/galaxify-monorepo/compare/web-frontend-v1.1.0...web-frontend-v1.2.0) (2026-11-14)
 
 
