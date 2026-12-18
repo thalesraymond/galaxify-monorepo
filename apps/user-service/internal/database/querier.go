@@ -14,6 +14,7 @@ type Querier interface {
 	DeleteExpiredRefreshTokens(ctx context.Context) error
 	DeleteOldProcessedEvents(ctx context.Context) (int64, error)
 	DeleteRefreshTokensByFamilyID(ctx context.Context, familyID pgtype.UUID) error
+	DeleteRefreshTokensByUserID(ctx context.Context, userID pgtype.UUID) error
 	DeleteUserByID(ctx context.Context, id pgtype.UUID) error
 	DemoteActiveKeyToVerifyOnly(ctx context.Context, verifyUntil pgtype.Timestamptz) (JwtKey, error)
 	GetActiveSigningKey(ctx context.Context) (JwtKey, error)
@@ -22,9 +23,11 @@ type Querier interface {
 	GetRefreshTokenByTokenForUpdate(ctx context.Context, token string) (RefreshToken, error)
 	GetSigningKeyByKidForUpdate(ctx context.Context, kid string) (JwtKey, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
+	GetUserByEmailForUpdate(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
 	InsertActiveSigningKey(ctx context.Context, arg InsertActiveSigningKeyParams) (JwtKey, error)
 	InsertActiveSigningKeyIfNone(ctx context.Context, arg InsertActiveSigningKeyIfNoneParams) (JwtKey, error)
+	GetUserByIDForUpdate(ctx context.Context, id pgtype.UUID) (User, error)
 	InsertOutbox(ctx context.Context, arg InsertOutboxParams) error
 	InsertProcessedEvent(ctx context.Context, eventID pgtype.UUID) (int64, error)
 	InsertRefreshToken(ctx context.Context, arg InsertRefreshTokenParams) (RefreshToken, error)
@@ -36,6 +39,7 @@ type Querier interface {
 	MarkRefreshTokenUsed(ctx context.Context, id int64) error
 	RevokeKeyByKid(ctx context.Context, kid string) (JwtKey, error)
 	SweepExpiredVerifyOnlyKeys(ctx context.Context) error
+	UpdateUserPasswordHash(ctx context.Context, arg UpdateUserPasswordHashParams) error
 	UpdateUserUsername(ctx context.Context, arg UpdateUserUsernameParams) (User, error)
 }
 

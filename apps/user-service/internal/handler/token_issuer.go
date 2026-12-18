@@ -90,6 +90,19 @@ func (ti *TokenIssuer) IssueSession(ctx context.Context, userID pgtype.UUID, ema
 	return accessToken, refreshToken, nil
 }
 
+// IssueAccessTokenAt mints a signed access token anchored to issuedAt (falling
+// back to time.Now() if issuedAt is zero) using the current ACTIVE signing key.
+func (ti *TokenIssuer) IssueAccessTokenAt(userID pgtype.UUID, email string, issuedAt time.Time) (string, error) {
+	if issuedAt.IsZero() {
+		issuedAt = time.Now()
+	}
+	priv, kid, err := ti.keys.SigningKey()
+	if err != nil {
+		return "", err
+	}
+	return auth.IssueAccessTokenAt(priv, kid, sharedhttp.UUIDToString(userID), email, issuedAt)
+}
+
 // generateRefreshTokenAndFamily creates a new opaque refresh token and the
 // family UUID that binds rotation/revocation together.
 func generateRefreshTokenAndFamily() (token string, familyID uuid.UUID, err error) {

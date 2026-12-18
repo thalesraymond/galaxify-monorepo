@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
@@ -22,13 +21,18 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 )
 
-type mockSessionStore struct {
-	getUserByEmail func(ctx context.Context, email string) (database.User, error)
+type mockSessionManager struct {
+	login          func(context.Context, string, string) (usersession.LoginResult, error)
+	rotate         func(context.Context, string) (usersession.Rotation, error)
+	logout         func(context.Context, string) error
+	changePassword func(context.Context, pgtype.UUID, string, string) error
 }
 
-type mockSessionManager struct {
-	rotate func(context.Context, string) (usersession.Rotation, error)
-	logout func(context.Context, string) error
+func (m *mockSessionManager) Login(ctx context.Context, email, password string) (usersession.LoginResult, error) {
+	if m.login != nil {
+		return m.login(ctx, email, password)
+	}
+	return usersession.LoginResult{}, errors.New("unexpected Login call")
 }
 
 func (m *mockSessionManager) Rotate(ctx context.Context, token string) (usersession.Rotation, error) {
@@ -45,14 +49,14 @@ func (m *mockSessionManager) Logout(ctx context.Context, token string) error {
 	return errors.New("unexpected Logout call")
 }
 
-func (m *mockSessionStore) GetUserByEmail(ctx context.Context, email string) (database.User, error) {
-	if m.getUserByEmail != nil {
-		return m.getUserByEmail(ctx, email)
+func (m *mockSessionManager) ChangePassword(ctx context.Context, userID pgtype.UUID, currentPassword, newPassword string) error {
+	if m.changePassword != nil {
+		return m.changePassword(ctx, userID, currentPassword, newPassword)
 	}
-	return database.User{}, errors.New("unexpected GetUserByEmail call")
+	return errors.New("unexpected ChangePassword call")
 }
 
-func newTestSessionHandler(t *testing.T, store sessionStore, manager usersession.Manager, refreshStore refreshTokenStore) *SessionHandler {
+func newTestSessionHandler(t *testing.T, manager usersession.Manager, refreshStore refreshTokenStore) *SessionHandler {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -60,7 +64,7 @@ func newTestSessionHandler(t *testing.T, store sessionStore, manager usersession
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tokenIssuer := NewTokenIssuer(StaticSigningKey(priv, "test-key"), refreshStore)
-	return NewSessionHandler(store, manager, tokenIssuer, logger)
+	return NewSessionHandler(manager, tokenIssuer, logger)
 }
 
 func TestLogin(t *testing.T) {
@@ -69,49 +73,36 @@ func TestLogin(t *testing.T) {
 	updatedAt := pgtype.Timestamptz{Time: time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC), Valid: true}
 
 	tests := []struct {
-		name              string
-		body              string
-		setupStore        func(m *mockSessionStore)
-		setupRefreshStore func(m *mockRefreshTokenStore)
-		wantStatus        int
-		wantFieldError    map[string]string
-		wantErrorCode     string
-		assertResponse    func(t *testing.T, resp loginResponse)
+		name           string
+		body           string
+		setupManager   func(m *mockSessionManager)
+		wantStatus     int
+		wantFieldError map[string]string
+		wantErrorCode  string
+		assertResponse func(t *testing.T, resp loginResponse)
 	}{
 		{
 			name: "logs in existing user",
 			body: `{"email":"user@example.com","password":"secret123"}`,
-			setupStore: func(m *mockSessionStore) {
-				passwordHash, _ := auth.HashPassword("secret123")
-				m.getUserByEmail = func(ctx context.Context, email string) (database.User, error) {
+			setupManager: func(m *mockSessionManager) {
+				m.login = func(ctx context.Context, email, password string) (usersession.LoginResult, error) {
 					if email != "user@example.com" {
 						t.Errorf("email = %q, want user@example.com", email)
 					}
-					return database.User{
-						ID:           userID,
-						Email:        "user@example.com",
-						Username:     "spacecadet",
-						PasswordHash: passwordHash,
-						CreatedAt:    createdAt,
-						UpdatedAt:    updatedAt,
+					if password != "secret123" {
+						t.Errorf("password = %q, want secret123", password)
+					}
+					return usersession.LoginResult{
+						User: database.User{
+							ID:        userID,
+							Email:     "user@example.com",
+							Username:  "spacecadet",
+							CreatedAt: createdAt,
+							UpdatedAt: updatedAt,
+						},
+						RefreshToken: "refresh-token-1",
+						IssuedAt:     time.Now(),
 					}, nil
-				}
-			},
-			setupRefreshStore: func(m *mockRefreshTokenStore) {
-				m.insertRefreshToken = func(ctx context.Context, arg database.InsertRefreshTokenParams) (database.RefreshToken, error) {
-					if arg.UserID != userID {
-						t.Errorf("user_id mismatch")
-					}
-					if arg.Token == "" {
-						t.Error("refresh token is empty")
-					}
-					if !arg.FamilyID.Valid {
-						t.Error("family_id is invalid")
-					}
-					if !arg.ExpiresAt.Valid {
-						t.Error("expires_at is invalid")
-					}
-					return database.RefreshToken{}, nil
 				}
 			},
 			wantStatus: http.StatusOK,
@@ -125,8 +116,8 @@ func TestLogin(t *testing.T) {
 				if resp.AccessToken == "" {
 					t.Error("access_token is empty")
 				}
-				if resp.RefreshToken == "" {
-					t.Error("refresh_token is empty")
+				if resp.RefreshToken != "refresh-token-1" {
+					t.Errorf("refresh_token = %q, want refresh-token-1", resp.RefreshToken)
 				}
 			},
 		},
@@ -143,41 +134,22 @@ func TestLogin(t *testing.T) {
 			wantFieldError: map[string]string{"password": "password is required"},
 		},
 		{
-			name: "user not found",
+			name: "invalid credentials",
 			body: `{"email":"unknown@example.com","password":"secret123"}`,
-			setupStore: func(m *mockSessionStore) {
-				m.getUserByEmail = func(ctx context.Context, email string) (database.User, error) {
-					return database.User{}, pgx.ErrNoRows
+			setupManager: func(m *mockSessionManager) {
+				m.login = func(context.Context, string, string) (usersession.LoginResult, error) {
+					return usersession.LoginResult{}, usersession.ErrInvalidCredentials
 				}
 			},
 			wantStatus:    http.StatusUnauthorized,
 			wantErrorCode: "USER_INVALID_CREDENTIALS",
 		},
 		{
-			name: "wrong password",
-			body: `{"email":"user@example.com","password":"wrongpassword"}`,
-			setupStore: func(m *mockSessionStore) {
-				passwordHash, _ := auth.HashPassword("secret123")
-				m.getUserByEmail = func(ctx context.Context, email string) (database.User, error) {
-					return database.User{
-						ID:           userID,
-						Email:        "user@example.com",
-						Username:     "spacecadet",
-						PasswordHash: passwordHash,
-						CreatedAt:    createdAt,
-						UpdatedAt:    updatedAt,
-					}, nil
-				}
-			},
-			wantStatus:    http.StatusUnauthorized,
-			wantErrorCode: "USER_INVALID_CREDENTIALS",
-		},
-		{
-			name: "get user store error",
+			name: "login store error",
 			body: `{"email":"user@example.com","password":"secret123"}`,
-			setupStore: func(m *mockSessionStore) {
-				m.getUserByEmail = func(ctx context.Context, email string) (database.User, error) {
-					return database.User{}, errors.New("database down")
+			setupManager: func(m *mockSessionManager) {
+				m.login = func(context.Context, string, string) (usersession.LoginResult, error) {
+					return usersession.LoginResult{}, errors.New("database down")
 				}
 			},
 			wantStatus:    http.StatusInternalServerError,
@@ -187,16 +159,12 @@ func TestLogin(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := &mockSessionStore{}
-			refreshStore := &mockRefreshTokenStore{}
-			if tt.setupStore != nil {
-				tt.setupStore(store)
-			}
-			if tt.setupRefreshStore != nil {
-				tt.setupRefreshStore(refreshStore)
+			manager := &mockSessionManager{}
+			if tt.setupManager != nil {
+				tt.setupManager(manager)
 			}
 
-			handler := newTestSessionHandler(t, store, &mockSessionManager{}, refreshStore)
+			handler := newTestSessionHandler(t, manager, &mockRefreshTokenStore{})
 			rec := httptest.NewRecorder()
 			req := newTestRequest(t, http.MethodPost, "/auth/login", tt.body)
 
@@ -227,22 +195,18 @@ func TestLogin(t *testing.T) {
 
 func TestLoginAccessTokenIsValid(t *testing.T) {
 	userID := pgtype.UUID{Bytes: uuid.New(), Valid: true}
-	passwordHash, err := auth.HashPassword("secret123")
-	if err != nil {
-		t.Fatal(err)
-	}
+	issuedAt := time.Now().Add(-2 * time.Minute).Truncate(time.Second)
 
-	store := &mockSessionStore{
-		getUserByEmail: func(ctx context.Context, email string) (database.User, error) {
-			return database.User{ID: userID, Email: "user@example.com", Username: "spacecadet", PasswordHash: passwordHash}, nil
+	manager := &mockSessionManager{
+		login: func(ctx context.Context, email, password string) (usersession.LoginResult, error) {
+			return usersession.LoginResult{
+				User:         database.User{ID: userID, Email: "user@example.com", Username: "spacecadet"},
+				RefreshToken: "refresh-token-1",
+				IssuedAt:     issuedAt,
+			}, nil
 		},
 	}
-	refreshStore := &mockRefreshTokenStore{
-		insertRefreshToken: func(ctx context.Context, arg database.InsertRefreshTokenParams) (database.RefreshToken, error) {
-			return database.RefreshToken{}, nil
-		},
-	}
-	handler := newTestSessionHandler(t, store, &mockSessionManager{}, refreshStore)
+	handler := newTestSessionHandler(t, manager, &mockRefreshTokenStore{})
 
 	rec := httptest.NewRecorder()
 	req := newTestRequest(t, http.MethodPost, "/auth/login", `{"email":"user@example.com","password":"secret123"}`)
@@ -265,6 +229,9 @@ func TestLoginAccessTokenIsValid(t *testing.T) {
 	}
 	if claims.Email != "user@example.com" {
 		t.Errorf("email claim = %q, want user@example.com", claims.Email)
+	}
+	if !claims.IssuedAt.Time.Equal(issuedAt) {
+		t.Errorf("iat = %v, want %v (must anchor to pre-commit IssuedAt)", claims.IssuedAt.Time, issuedAt)
 	}
 }
 
@@ -358,7 +325,6 @@ func TestRefresh(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := &mockSessionStore{}
 			manager := &mockSessionManager{}
 			if tt.setupManager != nil {
 				tt.setupManager(manager)
@@ -373,11 +339,7 @@ func TestRefresh(t *testing.T) {
 				}
 			}
 
-			handler := newTestSessionHandler(t, store, manager, &mockRefreshTokenStore{
-				insertRefreshToken: func(ctx context.Context, arg database.InsertRefreshTokenParams) (database.RefreshToken, error) {
-					return database.RefreshToken{}, nil
-				},
-			})
+			handler := newTestSessionHandler(t, manager, &mockRefreshTokenStore{})
 			rec := httptest.NewRecorder()
 			req := newTestRequest(t, http.MethodPost, "/auth/refresh", tt.body)
 
@@ -408,15 +370,11 @@ func TestRefresh(t *testing.T) {
 
 func TestRefreshAccessTokenIsValid(t *testing.T) {
 	userID := uuid.New()
-	store := &mockSessionStore{}
+	issuedAt := time.Now().Add(-3 * time.Minute).Truncate(time.Second)
 
-	handler := newTestSessionHandler(t, store, &mockSessionManager{rotate: func(context.Context, string) (usersession.Rotation, error) {
-		return usersession.Rotation{RefreshToken: "replacement-token", UserID: userID, Email: "user@example.com"}, nil
-	}}, &mockRefreshTokenStore{
-		insertRefreshToken: func(ctx context.Context, arg database.InsertRefreshTokenParams) (database.RefreshToken, error) {
-			return database.RefreshToken{}, nil
-		},
-	})
+	handler := newTestSessionHandler(t, &mockSessionManager{rotate: func(context.Context, string) (usersession.Rotation, error) {
+		return usersession.Rotation{RefreshToken: "replacement-token", UserID: userID, Email: "user@example.com", IssuedAt: issuedAt}, nil
+	}}, &mockRefreshTokenStore{})
 
 	rec := httptest.NewRecorder()
 	req := newTestRequest(t, http.MethodPost, "/auth/refresh", `{"refresh_token":"valid-token"}`)
@@ -439,6 +397,9 @@ func TestRefreshAccessTokenIsValid(t *testing.T) {
 	}
 	if claims.Email != "user@example.com" {
 		t.Errorf("email claim = %q, want user@example.com", claims.Email)
+	}
+	if !claims.IssuedAt.Time.Equal(issuedAt) {
+		t.Errorf("iat = %v, want %v (must anchor to pre-commit IssuedAt)", claims.IssuedAt.Time, issuedAt)
 	}
 }
 
@@ -479,7 +440,7 @@ func TestLogout(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := newTestSessionHandler(t, &mockSessionStore{}, tt.manager, &mockRefreshTokenStore{})
+			handler := newTestSessionHandler(t, tt.manager, &mockRefreshTokenStore{})
 			rec := httptest.NewRecorder()
 			handler.Logout(rec, newTestRequest(t, http.MethodPost, "/auth/logout", tt.body))
 			wantStatus(t, rec, tt.wantStatus)
