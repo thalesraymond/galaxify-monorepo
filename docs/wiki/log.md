@@ -232,6 +232,22 @@ per-Player aggregates). Verified `CONTEXT.md` glossary entries (`Safe Orbit`,
 `Streak`, `Consistency`) match the specification. Approved contract, not
 implemented; downstream implementation is tracked in #341, #350, and #351.
 
+## [2026-12-17] implement | Bounded delayed consumer retries for #325
+
+[ADR-0018](../adr/0018-bounded-consumer-retries.md) records the implemented
+bounded delayed consumer retry design in `pkg/events` and service consumers:
+explicit `Retryable`/`NonRetryable`/`IsRetryable` classification seam with
+fail-closed defaults (transient PostgreSQL SQLSTATEs and `NewIdempotentHandler`
+tx lifecycle errors retryable; malformed JSON/UUIDs, `22xxx`/`23xxx` SQLSTATEs,
+unmarked domain errors, and unregistered routing keys dead-lettered immediately),
+per-service fixed-TTL wait queues (`<service>.retry`, `<service>.retry.tier.<1..N>`,
+`<service>.retry.wait.<1..N>`) with default `1s/5s/15s/60s/180s` schedule,
+publisher-confirmed retry handoff (`ConfirmedRetryPublisher` via
+`WithRetryChannelOpener` wired in `daily-service`, `ship-service`, and
+`expedition-service`), `ship-service` missing-Ship `pgx.ErrNoRows` wrapped as
+`events.Retryable`, and graceful-shutdown requeue without budget burn.
+Verified across unit tests, all 8 Go workspace modules, and real
+PostgreSQL + RabbitMQ integration tests (`TestBoundedConsumerRetriesIntegration`).
 ## [2026-12-17] specify | Approved (not implemented) authenticated SSE player notifications for #328
 
 [ADR-0021](../adr/0021-authenticated-sse-player-notifications.md) records the

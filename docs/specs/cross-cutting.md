@@ -13,9 +13,13 @@ unblocked.
 The decisions recorded here are also captured in
 [ADR-0003](../adr/0003-asymmetric-jwt-eddsa-with-jwks.md) (auth),
 [ADR-0004](../adr/0004-transactional-outbox-http-triggered-drain.md) (outbox),
-[ADR-0005](../adr/0005-galaxify-event-bus-topology.md) (event bus), and
+[ADR-0005](../adr/0005-galaxify-event-bus-topology.md) (event bus),
 [ADR-0006](../adr/0006-shared-http-error-envelope-and-request-id.md) (HTTP
-error envelope and request ID middleware).
+error envelope and request ID middleware),
+[ADR-0009](../adr/0009-dead-letter-and-alternate-exchanges.md) (DLX/AE),
+[ADR-0010](../adr/0010-idempotent-consumer-pipeline.md) (idempotent consumer
+pipeline), and [ADR-0018](../adr/0018-bounded-consumer-retries.md) (bounded
+delayed consumer retries).
 
 ---
 
@@ -29,9 +33,10 @@ it cares about. See ADR-0005 for the full rationale.
 
 To prevent message loss and handle processing failures, we use global safety nets:
 - **Alternate Exchange (AE)**: A global fanout exchange `galaxify.ae` and queue `galaxify.unroutable` catches messages published to `galaxify.events` that have no bound queues (e.g., unmapped routing keys). Configured via the `alternate-exchange` argument on the main exchange.
-- **Dead Letter Exchange (DLX)**: A global fanout exchange `galaxify.dlx` and queue `galaxify.dead_letters` collects messages that permanently fail processing. Configured via the `x-dead-letter-exchange` argument on service queues.
+- **Dead Letter Exchange (DLX)**: A global fanout exchange `galaxify.dlx` and queue `galaxify.dead_letters` collects messages that permanently fail processing (immediately for non-retryable rejections and unregistered routing keys, or after exhausting bounded delayed retries). Configured via the `x-dead-letter-exchange` argument on service queues.
+- **Per-Service Retry Wait Topology (ADR-0018)**: Each consuming service idempotently declares a direct return exchange `<service>.retry` (bound to its `<service>.<event_type>` queues on `<event_type>`), per-tier fanout entry exchanges `<service>.retry.tier.<1..N>`, and durable fixed-TTL wait queues `<service>.retry.wait.<1..N>` (`x-message-ttl` per tier, `x-dead-letter-exchange: <service>.retry`). Default schedule: `1s`, `5s`, `15s`, `60s`, `180s` (5 retries, 6 total attempts).
 
-Replaying messages from either queue is done manually via the RabbitMQ Shovel plugin, moving them back to `galaxify.events`. See [ADR-0009](../adr/0009-dead-letter-and-alternate-exchanges.md) for full details.
+Replaying messages from either queue is done manually via the RabbitMQ Shovel plugin, moving them back to `galaxify.events`. See [ADR-0009](../adr/0009-dead-letter-and-alternate-exchanges.md) and [ADR-0018](../adr/0018-bounded-consumer-retries.md) for full details.
 
 ### Envelope
 
@@ -143,18 +148,32 @@ func (p *Publisher) Publish(ctx context.Context, eventType string, payload any) 
 
 // Subscriber side — services that receive events.
 type SubscriberChannel interface { /* subset of amqp091.Channel */ }
+type RetryPublisher interface { /* confirmed retry publish seam */ }
+type RetryChannelOpener func() (PublisherChannel, error)
 type Subscriber struct { /* ... */ }
 func NewSubscriber(channel SubscriberChannel, serviceName string, opts ...Option) (*Subscriber, error)
-//   - Accepts functional options; WithLogger(logger *slog.Logger) sets the
-//     logger used for handler/nack diagnostics (defaults to slog.Default()).
+//   - Accepts functional options: WithLogger(logger *slog.Logger),
+//     WithRetrySchedule(delays []time.Duration) (default 1s, 5s, 15s, 60s, 180s),
+//     WithRetryChannelOpener(opener RetryChannelOpener), and
+//     WithRetryPublisher(publisher RetryPublisher).
 func (s *Subscriber) On(eventType string, handler HandlerFunc)
 //   - Registers a handler for one event type.
-//   - Internally creates a queue bound to galaxify.events with routing key
-//     = eventType. Queue is auto-delete=false, durable=true.
+//   - Internally creates a queue bound to galaxify.events and <service>.retry
+//     with routing key = eventType. Queue is auto-delete=false, durable=true.
 func (s *Subscriber) Start(ctx context.Context) error
-//   - Begins consuming; non-blocking.
+//   - Declares per-service retry topology and begins consuming; non-blocking.
 func (s *Subscriber) Shutdown(ctx context.Context) error
-//   - Cancels consumers, waits for in-flight handlers, closes channel.
+//   - Cancels consumers, waits for in-flight handlers, closes subscriber and
+//     retry publish channels.
+
+// Error classification helpers (ADR-0018):
+func Retryable(err error) error
+func NonRetryable(err error) error
+func IsRetryable(err error) bool
+//   - Honors explicit Retryable/NonRetryable wrappers (outermost wins),
+//     transient PostgreSQL SQLSTATEs (08xxx, 40001, 40P01, 53xxx, 57P01-57P03),
+//     and network/deadline errors; fails closed to non-retryable on 22xxx/23xxx
+//     SQLSTATEs, JSON/UUID decode errors, and unmarked domain errors.
 
 type HandlerFunc func(ctx context.Context, eventType string, payload []byte) error
 //   - Receives the raw JSON payload; consumer is responsible for unmarshaling

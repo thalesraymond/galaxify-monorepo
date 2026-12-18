@@ -416,3 +416,90 @@ func TestIdempotentHandler_ExecutionLifecycle(t *testing.T) {
 		}
 	})
 }
+
+func TestNewIdempotentHandlerClassification(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("malformed envelope, invalid event_id, and malformed payload are non-retryable", func(t *testing.T) {
+		handler := NewIdempotentHandler(
+			&fakeTxStarter{},
+			func(t pgx.Tx) IdempotencyStore { return &fakeIdempotencyStore{} },
+			func(ctx context.Context, tx pgx.Tx, env Envelope, data testPayload) error { return nil },
+		)
+
+		cases := []struct {
+			name string
+			body []byte
+		}{
+			{name: "bad envelope json", body: []byte("not-json")},
+			{name: "invalid uuid", body: newTestEnvelopeBytes(t, "bad-uuid", "test.event", testPayload{})},
+			{name: "bad inner payload", body: []byte(`{"event_id":"` + uuid.New().String() + `","event_type":"test.event","payload":{"count":"oops"}}`)},
+		}
+		for _, tc := range cases {
+			err := handler(ctx, "test.event", tc.body)
+			if err == nil {
+				t.Fatalf("%s: expected error", tc.name)
+			}
+			if IsRetryable(err) {
+				t.Errorf("%s: expected non-retryable error, got retryable: %v", tc.name, err)
+			}
+		}
+	})
+
+	t.Run("transaction Begin, InsertProcessedEvent, and Commit failures are retryable", func(t *testing.T) {
+		envBytes := newTestEnvelopeBytes(t, uuid.New().String(), "test.event", testPayload{Name: "a", Count: 1})
+
+		beginHandler := NewIdempotentHandler(
+			&fakeTxStarter{beginErr: errors.New("pool exhausted")},
+			func(t pgx.Tx) IdempotencyStore { return &fakeIdempotencyStore{} },
+			func(ctx context.Context, tx pgx.Tx, env Envelope, data testPayload) error { return nil },
+		)
+		if err := beginHandler(ctx, "test.event", envBytes); !IsRetryable(err) {
+			t.Errorf("Begin error should be retryable, got %v", err)
+		}
+
+		insertHandler := NewIdempotentHandler(
+			&fakeTxStarter{tx: &fakeTx{}},
+			func(t pgx.Tx) IdempotencyStore { return &fakeIdempotencyStore{insertErr: errors.New("connection reset")} },
+			func(ctx context.Context, tx pgx.Tx, env Envelope, data testPayload) error { return nil },
+		)
+		if err := insertHandler(ctx, "test.event", envBytes); !IsRetryable(err) {
+			t.Errorf("InsertProcessedEvent error should be retryable, got %v", err)
+		}
+
+		commitHandler := NewIdempotentHandler(
+			&fakeTxStarter{tx: &fakeTx{commitErr: errors.New("commit timeout")}},
+			func(t pgx.Tx) IdempotencyStore { return &fakeIdempotencyStore{rowsAffected: 1} },
+			func(ctx context.Context, tx pgx.Tx, env Envelope, data testPayload) error { return nil },
+		)
+		if err := commitHandler(ctx, "test.event", envBytes); !IsRetryable(err) {
+			t.Errorf("Commit error should be retryable, got %v", err)
+		}
+	})
+
+	t.Run("preserves domain handler Retryable and unmarked non-retryable classification", func(t *testing.T) {
+		envBytes := newTestEnvelopeBytes(t, uuid.New().String(), "test.event", testPayload{Name: "a", Count: 1})
+
+		retryHandler := NewIdempotentHandler(
+			&fakeTxStarter{tx: &fakeTx{}},
+			func(t pgx.Tx) IdempotencyStore { return &fakeIdempotencyStore{rowsAffected: 1} },
+			func(ctx context.Context, tx pgx.Tx, env Envelope, data testPayload) error {
+				return Retryable(errors.New("missing provisioning"))
+			},
+		)
+		if err := retryHandler(ctx, "test.event", envBytes); !IsRetryable(err) {
+			t.Errorf("expected Retryable domain error to stay retryable, got %v", err)
+		}
+
+		failClosedHandler := NewIdempotentHandler(
+			&fakeTxStarter{tx: &fakeTx{}},
+			func(t pgx.Tx) IdempotencyStore { return &fakeIdempotencyStore{rowsAffected: 1} },
+			func(ctx context.Context, tx pgx.Tx, env Envelope, data testPayload) error {
+				return errors.New("terminal business rejection")
+			},
+		)
+		if err := failClosedHandler(ctx, "test.event", envBytes); IsRetryable(err) {
+			t.Errorf("expected unmarked domain error to fail closed (non-retryable), got %v", err)
+		}
+	})
+}

@@ -43,6 +43,14 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
   over rolling 7- and 30-day windows); approved contract, not implemented. The
   Phase 1 baseline without pauses, streaks, or consistency remains in effect
   until #341, #350, and #351 ship.
+- [Bounded delayed consumer retries (ADR-0018)](../adr/0018-bounded-consumer-retries.md) —
+  On 2026-12-17, #325 implemented classified, bounded delayed consumer retries
+  in `pkg/events` (`Retryable`/`NonRetryable`/`IsRetryable`, fail-closed
+  defaults, `1s/5s/15s/60s/180s` schedule) using per-service fixed-TTL
+  RabbitMQ wait queues (`<service>.retry`, `<service>.retry.tier.<k>`,
+  `<service>.retry.wait.<k>`), publisher-confirmed retry handoff
+  (`WithRetryChannelOpener`), `ship-service` missing-provisioning `ErrNoRows`
+  classification, and dead-lettering of unregistered routing keys.
 - [Authenticated SSE player notifications (ADR-0021)](../adr/0021-authenticated-sse-player-notifications.md) —
   On 2026-12-17, #328 approved `fetch()`-based SSE over HTTP hosted on a
   dedicated stateless `apps/notification-service` (`GET /events/stream`), with
