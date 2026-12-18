@@ -28,6 +28,14 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
 
 ## Decisions
 
+- [Cooperative Fleet goals and membership (ADR-0024)](../adr/0024-cooperative-fleet-goals-and-membership.md) —
+  On 2026-12-17, #333 approved the cooperative Fleet MVP inside
+  `apps/expedition-service` (`internal/fleet`) and `workers/expedition-worker`:
+  invite-only 1–5 member Fleets, automatic longest-tenure owner transfer,
+  completion-time `daily.completed` attribution, private non-extending Safe
+  Orbit interaction, non-punitive 7-day goal failure, and `ship-service`
+  `fleet_reward_ledger` + `deleted_users` idempotency; approved contract, not
+  implemented.
 - [Expedition funding state machine (ADR-0017)](../adr/0017-expedition-funding-state-machine.md) —
   On 2026-12-17, #323 approved the authoritative single-step Expedition funding
   protocol (`FUNDING_PENDING` → `IN_FLIGHT | FUNDING_REJECTED`), `expedition_id`

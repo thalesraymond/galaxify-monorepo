@@ -187,3 +187,22 @@ approved Ship-side funding settlement and spending serialization contract:
   - **Confirmed (`materials_balance >= materials_invested`):** Deducts `materials_invested` atomically, increments Ship `revision` once (per ADR-0015), inserts `expedition_funding_ledger` (`CONFIRMED`), and stages both `expedition.funding_confirmed` (v1, carrying authoritative `hull_health` and post-debit `materials_balance`) and `ship.status_updated` (v2) in `outbox` within the same transaction.
   - **Rejected (`materials_balance < materials_invested`):** Inserts `expedition_funding_ledger` (`REJECTED`) and stages `expedition.funding_rejected` (v1, `reason: "INSUFFICIENT_MATERIALS"`) in `outbox` within the same transaction, with **no** `ships` mutation, **no** Ship `revision` increment, and **no** `ship.status_updated` event (per ADR-0015).
 - **Legacy cutover:** Any queued legacy `expedition.launched` v1 messages are drained before cutover (or accepted by `ship-service` as a legacy alias during rollout).
+
+## Approved follow-up: Cooperative Fleet rewards & deleted-user tombstones (#333)
+
+**Status: approved contract, not implemented.** The Phase 1 behavior above
+remains the delivered baseline until `#354` lands.
+
+[ADR-0024](../adr/0024-cooperative-fleet-goals-and-membership.md) defines the
+approved `ship-service` schema additions and idempotent consumer contracts for
+cooperative Fleet rewards:
+
+- **Tables (`apps/ship-service/sql/schema/`):**
+  - `fleet_reward_ledger`: `{ reward_id (UUID, PK), user_id (UUID), fleet_goal_id (UUID), materials_reward (integer), created_at (timestamptz) }`
+  - `deleted_users`: `{ user_id (UUID, PK), deleted_at (timestamptz) }`
+- **`fleet.reward_granted` (v1) consumer:**
+  - Uses `events.NewIdempotentHandler` (`processed_events`) and inserts `reward_id` into `fleet_reward_ledger` in the same transaction as `AddMaterials` and `ship.status_updated` v2 ([ADR-0015](../adr/0015-ship-snapshot-aggregate-revisions.md)).
+  - Domain-keyed `fleet_reward_ledger` prevents duplicate material grants across retries, DLQ replays, and `processed_events` pruning beyond 30 days.
+  - If `user_id` exists in `deleted_users`, `pgx.ErrNoRows` on `ships` is ack-skipped cleanly rather than treated as a `#325` retryable missing-Ship provisioning error.
+- **`user.deleted` consumer:**
+  - Idempotent (`processed_events`) consumer inserts `user_id` into `deleted_users` so late or in-flight `fleet.reward_granted` events for deleted accounts (see `expedition-service.md` Scenario C) ack-skip cleanly.

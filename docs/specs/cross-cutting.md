@@ -128,6 +128,31 @@ The `expedition.process` queue referenced in the project notes is a
 **command queue**, not an event broadcast — it belongs in the Expedition spec
 ticket (Note: pending implementation).
 
+### Approved follow-up: Cooperative Fleet events (#333)
+
+**Status: approved contract, not implemented.** Published to `galaxify.events` per [ADR-0005](../adr/0005-galaxify-event-bus-topology.md) via the `expedition-service` transactional outbox when `#354` lands ([ADR-0024](../adr/0024-cooperative-fleet-goals-and-membership.md)):
+
+```go
+// pkg/events/fleet_goal_resolved.go (routing key: "fleet.goal_resolved")
+type FleetGoalResolved struct {
+    Version     int    `json:"version"`       // 1
+    FleetID     string `json:"fleet_id"`      // UUID
+    FleetGoalID string `json:"fleet_goal_id"` // UUID
+    Outcome     string `json:"outcome"`       // COMPLETED | FAILED
+    ResolvedAt  string `json:"resolved_at"`   // RFC3339
+}
+
+// pkg/events/fleet_reward_granted.go (routing key: "fleet.reward_granted")
+type FleetRewardGranted struct {
+    Version          int    `json:"version"`           // 1
+    RewardID         string `json:"reward_id"`         // UUID
+    FleetID          string `json:"fleet_id"`          // UUID
+    FleetGoalID      string `json:"fleet_goal_id"`     // UUID
+    UserID           string `json:"user_id"`           // UUID
+    MaterialsReward  int    `json:"materials_reward"`  // 25 (MVP default)
+}
+```
+
 ### Go API (`pkg/events`)
 
 ```go
