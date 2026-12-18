@@ -494,6 +494,8 @@ Retain local EdDSA/JWKS verification under ADR-0003 and the existing 15-minute a
 
 A token denylist, per-request account lookup, per-password-change signing-key rotation, and other immediate access-token revocation mechanisms are outside this ticket. This preserves independent service verification at the explicit cost of a bounded residual access window.
 
+> **SSE stream boundary ([ADR-0021](../adr/0021-authenticated-sse-player-notifications.md), #328 — approved contract, not implemented):** Long-lived SSE streams on `apps/notification-service` inherit this same ≤ 15-minute residual access-token validity boundary (`claims.ExpiresAt.Time`) without introducing a token denylist or `user_db` lookup. Locally, `SessionManager` immediately aborts the browser's active `fetch()` stream on logout, session replacement, or terminal refresh failure.
+
 ### Implementation acceptance and scope
 
 - Prove success revokes refresh tokens from multiple independent families, including the caller, returns no replacement credentials, rejects the old password on subsequent login, and permits login with the new password.

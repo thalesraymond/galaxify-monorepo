@@ -232,6 +232,21 @@ per-Player aggregates). Verified `CONTEXT.md` glossary entries (`Safe Orbit`,
 `Streak`, `Consistency`) match the specification. Approved contract, not
 implemented; downstream implementation is tracked in #341, #350, and #351.
 
+## [2026-12-17] specify | Approved (not implemented) authenticated SSE player notifications for #328
+
+[ADR-0021](../adr/0021-authenticated-sse-player-notifications.md) records the
+approved contract for one-way Player event streaming: `fetch()` +
+`ReadableStream` SSE (no WebSockets, no native `EventSource`, zero URL tokens)
+hosted on a dedicated stateless `apps/notification-service`
+(`GET /events/stream`), using per-replica exclusive auto-delete RabbitMQ queues
+(`notifications.replica.<instance-id>`, no `x-dead-letter-exchange`) bound to
+`galaxify.events`. Streams authenticate via `sharedhttp.AuthHandshake.RequireAuth`
+(EdDSA/JWKS, ≤ 15-min residual validity aligned with #332), enforce `sub`
+isolation, emit non-authoritative `player.changed` hints, use
+refetch-on-reconnect with jittered backoff and silent fallback to
+`DownstreamReconciliation`, and disconnect slow clients on a bounded 16-event
+channel. Approved contract, not implemented; delivery belongs to #340 (backend)
+and #349 (frontend).
 ## [2026-12-17] specify | Approved (not implemented) Ship progression and zero-hull recovery for #330
 
 [ADR-0023](../adr/0023-ship-progression-and-zero-hull-recovery.md) records the
