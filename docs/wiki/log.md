@@ -212,6 +212,10 @@ within-capacity conditions. The HTTP-triggered drain (ADR-0004) remains the
 delivered baseline until implementation ticket #334 ships; recovery evidence
 is #347, DLQ/replay #336, metrics #338.
 
+## [2026-12-17] implement | Scheduled per-database outbox relay (#334)
+
+Implemented [ADR-0016](../adr/0016-scheduled-outbox-relay.md) in `pkg/events` (`DrainResult` / `DrainBatch`), `workers/outbox-relay` (bounded 50-row batches, 20-batch cap, 45s budget, 3 consecutive failure limit with 1s/2s full-jitter backoff, SIGTERM handling, and PostgreSQL integration test), `deploy/aca/jobs/outbox-relay-{user,daily,ship,expedition}.yaml`, and local 60s orchestration in `scripts/dev.mjs`.
+
 ## [2026-12-17] specify | Approved (not implemented) authenticated SSE player notifications for #328
 
 [ADR-0021](../adr/0021-authenticated-sse-player-notifications.md) records the

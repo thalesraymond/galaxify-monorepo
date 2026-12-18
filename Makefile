@@ -1,5 +1,5 @@
 SERVICES := user-service daily-service ship-service expedition-service
-WORKERS := daily-cron expedition-worker
+WORKERS := daily-cron expedition-worker outbox-relay
 GOOSE := ./goose.sh
 OPENAPI_GENERATOR := npx --yes -p typescript@5.6.3 -p @hey-api/openapi-ts@0.99.0 openapi-ts
 OPENAPI_GENERATED_DIR := $(CURDIR)/.openapi-generated

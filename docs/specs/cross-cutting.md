@@ -86,10 +86,11 @@ type DailyMissed struct {
 
 // pkg/events/ship_status_updated.go
 type ShipStatusUpdated struct {
-    Version          int    `json:"version"`           // 1
+    Version          int   `json:"version"`            // 2 (1 is legacy)
     UserID           string `json:"user_id"`           // UUID
-    HullHealth       int    `json:"hull_health"`       // 0-100
-    MaterialsBalance int    `json:"materials_balance"`
+    HullHealth       int   `json:"hull_health"`        // 0-100
+    MaterialsBalance int   `json:"materials_balance"`
+    Revision         int64 `json:"revision,omitempty"` // positive per-Ship aggregate revision (required in v2)
 }
 
 // pkg/events/user_deleted.go
@@ -439,12 +440,7 @@ Every Galaxify service provides a standard health check endpoint to indicate it 
 See ADR-0004 for the full rationale. This section records the schema and the
 Go helpers.
 
-**Trigger status.** The HTTP-triggered drain described below is the
-**delivered** implementation. [ADR-0016](../adr/0016-scheduled-outbox-relay.md)
-approves four per-database Azure Container Apps scheduled Jobs as the future
-trigger (approved contract, not implemented; tracked under #334). The schema,
-handler transaction, and drain semantics below are unchanged by that
-decision.
+**Trigger status.** Both the legacy HTTP-triggered drain (`DrainAfterRequest` + productive-worker drains in `workers/daily-cron` and `workers/expedition-worker`) and the scheduled per-database outbox relay ([ADR-0016](../adr/0016-scheduled-outbox-relay.md), `workers/outbox-relay`, implemented in #334) are now delivered. The schema, handler transaction, and `FOR UPDATE SKIP LOCKED` drain semantics below are shared across both triggers.
 
 ### Schema (per publishing service)
 
@@ -492,87 +488,29 @@ srv := &http.Server{
 
 ### Drain function
 
+`OutboxDrainer.DrainBatch(ctx, maxRows)` returns a `DrainResult` (`Claimed`, `Published`, `Failed`, `Err`) so callers such as `workers/outbox-relay` can distinguish empty batches, partial publication failures, and transaction failures; `Drain(ctx, maxRows)` preserves the void signature for `DrainAfterRequest` and existing worker callers.
+
 ```go
 func (drainer *OutboxDrainer) Drain(ctx context.Context, maxRows int32) {
-    batch, err := drainer.beginBatch(ctx)
-    if err != nil {
-        drainer.logger.WarnContext(ctx, "begin outbox drain transaction", "error", err)
-        return
-    }
-    defer batch.Rollback(ctx)
-
-    records, err := batch.ListPending(ctx, maxRows)
-    if err != nil {
-        drainer.logger.WarnContext(ctx, "list pending outbox events", "error", err)
-        return
-    }
-
-    for _, record := range records {
-        publishCtx := sharedhttp.WithRequestID(ctx, record.RequestID)
-        err := drainer.publisher.Publish(publishCtx, record.EventType, record.Payload,
-            events.WithEventID(record.EventID),
-            events.WithOccurredAt(record.OccurredAt),
-        )
-        if err != nil {
-            drainer.logger.WarnContext(ctx, "publish outbox event", "error", err)
-            continue
-        }
-
-        if err := batch.MarkPublished(ctx, record.ID); err != nil {
-            drainer.logger.WarnContext(ctx, "mark outbox event published", "error", err)
-            return
-        }
-    }
-
-    if err := batch.Commit(ctx); err != nil {
-        drainer.logger.WarnContext(ctx, "commit outbox drain transaction", "error", err)
-    }
+    _ = drainer.DrainBatch(ctx, maxRows)
 }
 ```
 
-### Current trigger vs. approved scheduled relay
+### Legacy triggers vs. scheduled outbox relay
 
-The HTTP-triggered drain couples event latency to user activity: with no
-traffic, committed `PENDING` rows wait for the next request. That trade-off
-was accepted for Phase 1 (see ADR-0004), and it remains the delivered
-behavior.
+The legacy HTTP-triggered drain (`DrainAfterRequest`) and productive-batch drains in `workers/daily-cron` and `workers/expedition-worker` couple event latency to user activity or new domain work: with no traffic, committed `PENDING` rows wait for the next request or productive tick.
 
-[ADR-0016](../adr/0016-scheduled-outbox-relay.md) now approves the upgrade:
-four per-database ACA scheduled Jobs that drain each service's `outbox` table
-on a one-minute schedule through the same `OutboxBatch`/`OutboxDrainer` seam,
-preserving the schema, handler transaction, `FOR UPDATE SKIP LOCKED`
-arbitration, and `event_id`-based idempotency contract. Implementation is
-tracked under #334; until it ships, the delivered triggers are the
-HTTP-triggered drain and the productive-batch drains in `workers/daily-cron`
-and `workers/expedition-worker`.
+`workers/outbox-relay` implements [ADR-0016](../adr/0016-scheduled-outbox-relay.md): four per-database scheduled Jobs (`deploy/aca/jobs/outbox-relay-{user,daily,ship,expedition}.yaml`, plus local 60-second scheduling in `scripts/dev.mjs`) that drain each service's `outbox` table on a one-minute schedule through the same `OutboxBatch`/`OutboxDrainer` seam, preserving the schema, handler transaction, `FOR UPDATE SKIP LOCKED` arbitration, and `event_id`-based idempotency contract.
 
-### Approved scheduled-relay contract (not implemented)
+### Scheduled-relay runtime behavior
 
-Per ADR-0016, the scheduled relay is an **approved contract** with these
-core terms; the ADR is authoritative:
+Per ADR-0016, `workers/outbox-relay` implements:
 
-- Four independently configured ACA Jobs (cron `* * * * *` UTC, one replica
-  per execution, shared image), each holding only its own service database
-  credentials plus necessary broker access. No central all-DB credential and
-  no in-app persistent polling; API scale-to-zero is preserved.
-- Finite executions: jobs exit even on empty tables, and each tick still
-  queries existing pending rows. Bounded `FOR UPDATE SKIP LOCKED` batches
-  (initial limit 50 rows, max 20 total attempted batches per invocation
-  including failed attempts) hold locks through publish ack, `MarkPublished`,
-  and commit — no early lock-release leases. A batch with any failed
-  publication counts as failed for retry/outcome purposes even if other rows
-  published; unpublished rows stay `PENDING` rather than being discarded.
-- Bounded operation: 45-second execution budget, max 3 consecutive failed
-  batch attempts with capped full-jitter backoff, cancellable I/O, bounded
-  SIGTERM cleanup, and no unbounded loops or platform retries.
-- At-least-once semantics: publish-then-crash may replay an event; consumers
-  dedupe on `event_id` and the relay never regenerates `event_id`,
-  `request_id`, `occurred_at`, or payload/event type. Failed publications
-  stay `PENDING`.
-- Delivery objective: two minutes from committed outbox write to confirmed
-  broker publish under healthy, within-capacity conditions only — not a hard
-  SLA or end-to-end projection guarantee.
-- The defaults above are unbenchmarked tunables, not deployed behavior.
+- Four independently configured ACA Jobs (cron `* * * * *` UTC, `parallelism: 1`, `replicaCompletionCount: 1`, `replicaTimeout: 60`, `replicaRetryLimit: 1`, shared image from `workers/outbox-relay/Dockerfile`), each holding only its own service `DATABASE_URL` plus `RABBITMQ_URL`. No central all-DB credential and no in-app persistent polling; API scale-to-zero is preserved.
+- Finite executions: jobs exit even on empty tables, and each tick queries existing pending rows. Bounded `FOR UPDATE SKIP LOCKED` batches (default 50 rows, max 20 total attempted batches per invocation including failed attempts) hold locks through publish ack, `MarkPublished`, and commit — no early lock-release leases. A batch with any failed publication counts as failed for retry/outcome purposes even if other rows published; unpublished rows stay `PENDING` rather than being discarded.
+- Bounded operation: 45-second execution budget, max 3 consecutive failed batch attempts with exponential full-jitter waits capped at 1 then 2 seconds, cancellable I/O, bounded SIGTERM handling (stops claiming new rows while allowing in-flight work within the remaining budget), and nonzero exit on failure, retry exhaustion, cancellation, or deadline expiry (normal batch-cap stop logs `capacity_limited=true` and exits 0).
+- At-least-once semantics: publish-then-crash may replay an event; consumers dedupe on `event_id` and the relay never regenerates `event_id`, `request_id`, `occurred_at`, or payload/event type. Failed publications stay `PENDING`.
+- Delivery objective: two minutes from committed outbox write to confirmed broker publish under healthy, within-capacity conditions only — not a hard SLA or end-to-end consumer-convergence guarantee.
 
 ### `workers/daily-cron` uses the outbox
 
@@ -606,10 +544,9 @@ Daily/Ship/Expedition handlers and consumers) is specified in the per-service
 spec tickets (#9, #13, #12, #10), which are unblocked once these three
 implementation tickets land.
 
-## Approved follow-up: Ship snapshot payload version 2 (#324)
+## Ship snapshot payload version 2 (#324)
 
-**Status: approved contract, not implemented.** The version 1 event definitions
-above describe the delivered baseline.
+**Status: implemented (#324).**
 
 [ADR-0015](../adr/0015-ship-snapshot-aggregate-revisions.md) adds a required
 positive signed 64-bit `revision` to `ShipStatusUpdated` payload version 2.
