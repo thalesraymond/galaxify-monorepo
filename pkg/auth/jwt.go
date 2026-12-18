@@ -28,15 +28,20 @@ type Claims struct {
 }
 
 func IssueAccessToken(privKey crypto.PrivateKey, kid, userID, email string, emailVerified bool) (tokenString string, err error) {
-	now := time.Now()
+	return IssueAccessTokenAt(privKey, kid, userID, email, emailVerified, time.Now())
+}
 
+// IssueAccessTokenAt mints an EdDSA access token whose IssuedAt and ExpiresAt
+// are anchored to issuedAt so callers that serialize issuance against a
+// credential-change boundary cannot extend the residual-validity window.
+func IssueAccessTokenAt(privKey crypto.PrivateKey, kid, userID, email string, emailVerified bool, issuedAt time.Time) (tokenString string, err error) {
 	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, Claims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID,
 			Issuer:    issuer,
 			Audience:  jwt.ClaimStrings{audience},
-			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(AccessTokenLifetime)),
+			IssuedAt:  jwt.NewNumericDate(issuedAt),
+			ExpiresAt: jwt.NewNumericDate(issuedAt.Add(AccessTokenLifetime)),
 		},
 		Email:         email,
 		EmailVerified: emailVerified,

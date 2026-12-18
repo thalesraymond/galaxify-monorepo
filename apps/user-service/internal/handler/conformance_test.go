@@ -37,7 +37,6 @@ type userConformanceHarness struct {
 	kid    string
 
 	registration   *mockRegistrationStore
-	session        *mockSessionStore
 	sessionManager *mockSessionManager
 	me             *mockMeStore
 	refreshToken   *mockRefreshTokenStore
@@ -84,14 +83,15 @@ func newUserConformance(t *testing.T) *userConformanceHarness {
 		},
 		insertOutbox: func(context.Context, database.InsertOutboxParams) error { return nil },
 	}
-	session := &mockSessionStore{
-		getUserByEmail: func(context.Context, string) (database.User, error) { return user, nil },
-	}
 	sessionManager := &mockSessionManager{
-		rotate: func(context.Context, string) (usersession.Rotation, error) {
-			return usersession.Rotation{RefreshToken: "replacement-token", UserID: userID, Email: user.Email}, nil
+		login: func(context.Context, string, string) (usersession.LoginResult, error) {
+			return usersession.LoginResult{User: user, RefreshToken: "login-refresh-token", IssuedAt: time.Now()}, nil
 		},
-		logout: func(context.Context, string) error { return nil },
+		rotate: func(context.Context, string) (usersession.Rotation, error) {
+			return usersession.Rotation{RefreshToken: "replacement-token", UserID: userID, Email: user.Email, IssuedAt: time.Now()}, nil
+		},
+		logout:         func(context.Context, string) error { return nil },
+		changePassword: func(context.Context, pgtype.UUID, string, string) error { return nil },
 	}
 	me := &mockMeStore{
 		getUserByID: func(context.Context, pgtype.UUID) (database.User, error) { return user, nil },
@@ -117,14 +117,14 @@ func newUserConformance(t *testing.T) *userConformanceHarness {
 	mux := http.NewServeMux()
 	NewUserHealthHandler("user-service").RegisterHealthRoutes(mux)
 	NewRegistrationHandler(starter, func(pgx.Tx) RegistrationStore { return registration }, tokenIssuer, logger).RegisterRoutes(mux)
-	NewSessionHandler(session, sessionManager, tokenIssuer, logger).RegisterRoutes(mux)
+	NewSessionHandler(sessionManager, tokenIssuer, logger).RegisterRoutes(mux)
 	NewJWKSHandler(priv, kid, logger).RegisterRoutes(mux)
-	NewMeHandler(me, starter, func(pgx.Tx) MeStore { return me }, authHandshake, logger).RegisterMeRoutes(mux)
+	NewMeHandler(me, starter, func(pgx.Tx) MeStore { return me }, sessionManager, authHandshake, logger).RegisterMeRoutes(mux)
 	NewVerificationHandler(verificationSvc, authHandshake, ratelimit.NewIPLimiter(10, 10, 100), logger).RegisterRoutes(mux)
 
 	return &userConformanceHarness{
 		mux: mux, router: sharedhttp.RequestIDMiddleware(mux), priv: priv, kid: kid,
-		registration: registration, session: session, sessionManager: sessionManager, me: me, refreshToken: refreshToken, verification: verificationSvc,
+		registration: registration, sessionManager: sessionManager, me: me, refreshToken: refreshToken, verification: verificationSvc,
 	}
 }
 
@@ -142,6 +142,7 @@ func TestOpenAPIConformance(t *testing.T) {
 		{Method: http.MethodPatch, Path: "/users/me"},
 		{Method: http.MethodDelete, Path: "/users/me"},
 		{Method: http.MethodPost, Path: "/users/me/email-verification"},
+		{Method: http.MethodPost, Path: "/users/me/password"},
 	}
 
 	coverage := newUserConformance(t)
@@ -202,8 +203,8 @@ func TestOpenAPIConformance(t *testing.T) {
 			name: "login invalid credentials", method: http.MethodPost, target: "/auth/login",
 			body: `{"email":"user@example.com","password":"secret123"}`,
 			configure: func(h *userConformanceHarness) {
-				h.session.getUserByEmail = func(context.Context, string) (database.User, error) {
-					return database.User{}, pgx.ErrNoRows
+				h.sessionManager.login = func(context.Context, string, string) (usersession.LoginResult, error) {
+					return usersession.LoginResult{}, usersession.ErrInvalidCredentials
 				}
 			},
 			wantStatus: http.StatusUnauthorized,
@@ -217,8 +218,8 @@ func TestOpenAPIConformance(t *testing.T) {
 			name: "login internal error", method: http.MethodPost, target: "/auth/login",
 			body: `{"email":"user@example.com","password":"secret123"}`,
 			configure: func(h *userConformanceHarness) {
-				h.session.getUserByEmail = func(context.Context, string) (database.User, error) {
-					return database.User{}, errors.New("db down")
+				h.sessionManager.login = func(context.Context, string, string) (usersession.LoginResult, error) {
+					return usersession.LoginResult{}, errors.New("db down")
 				}
 			},
 			wantStatus: http.StatusInternalServerError,
@@ -376,6 +377,38 @@ func TestOpenAPIConformance(t *testing.T) {
 			name: "confirm email verification validation error", method: http.MethodPost, target: "/auth/email-verification/confirm",
 			body: `{}`, noAuth: true, wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
 		},
+		{
+			name: "change password", method: http.MethodPost, target: "/users/me/password",
+			body:       `{"current_password":"secret123","new_password":"newsecret123"}`,
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name: "change password wrong current password", method: http.MethodPost, target: "/users/me/password",
+			body: `{"current_password":"wrongpassword","new_password":"newsecret123"}`,
+			configure: func(h *userConformanceHarness) {
+				h.sessionManager.changePassword = func(context.Context, pgtype.UUID, string, string) error {
+					return usersession.ErrInvalidCredentials
+				}
+			},
+			wantStatus:    http.StatusUnauthorized,
+			wantErrorCode: "USER_INVALID_CREDENTIALS",
+		},
+		{
+			name: "change password validation error", method: http.MethodPost, target: "/users/me/password",
+			body:       `{"current_password":"secret123","new_password":"short"}`,
+			wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
+		{
+			name: "change password internal error", method: http.MethodPost, target: "/users/me/password",
+			body: `{"current_password":"secret123","new_password":"newsecret123"}`,
+			configure: func(h *userConformanceHarness) {
+				h.sessionManager.changePassword = func(context.Context, pgtype.UUID, string, string) error {
+					return errors.New("db down")
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+		},
+		{name: "change password missing auth", method: http.MethodPost, target: "/users/me/password", body: `{"current_password":"secret123","new_password":"newsecret123"}`, noAuth: true, wantStatus: http.StatusUnauthorized},
 	}
 
 	for _, tc := range tests {

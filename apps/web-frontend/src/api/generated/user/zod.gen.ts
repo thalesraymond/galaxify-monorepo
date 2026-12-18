@@ -34,6 +34,11 @@ export const zDeleteMeRequest = z.object({
     password: z.string()
 });
 
+export const zChangePasswordRequest = z.object({
+    current_password: z.string(),
+    new_password: z.string().min(8).max(128)
+});
+
 export const zUserResponse = z.object({
     id: z.uuid(),
     email: z.email(),
@@ -205,3 +210,14 @@ export const zUserResendEmailVerificationResponse = z.union([
     zResendEmailVerificationResponse,
     z.void()
 ]);
+
+export const zUserChangePasswordBody = zChangePasswordRequest;
+
+export const zUserChangePasswordHeaders = z.object({
+    'X-Request-Id': z.uuid().optional()
+});
+
+/**
+ * Password changed and all refresh sessions revoked. No body or replacement tokens.
+ */
+export const zUserChangePasswordResponse = z.void();

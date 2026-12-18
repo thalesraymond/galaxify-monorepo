@@ -16,12 +16,14 @@ type Querier interface {
 	DeleteExpiredRefreshTokens(ctx context.Context) error
 	DeleteOldProcessedEvents(ctx context.Context) (int64, error)
 	DeleteRefreshTokensByFamilyID(ctx context.Context, familyID pgtype.UUID) error
+	DeleteRefreshTokensByUserID(ctx context.Context, userID pgtype.UUID) error
 	DeleteUserByID(ctx context.Context, id pgtype.UUID) error
 	GetEmailVerificationTokenByHashForUpdate(ctx context.Context, tokenHash string) (EmailVerificationToken, error)
 	GetLatestSigningKey(ctx context.Context) (JwtKey, error)
 	GetRefreshTokenByToken(ctx context.Context, token string) (RefreshToken, error)
 	GetRefreshTokenByTokenForUpdate(ctx context.Context, token string) (RefreshToken, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
+	GetUserByEmailForUpdate(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
 	GetUserByIDForUpdate(ctx context.Context, id pgtype.UUID) (User, error)
 	InsertEmailVerificationToken(ctx context.Context, arg InsertEmailVerificationTokenParams) (EmailVerificationToken, error)
@@ -36,6 +38,7 @@ type Querier interface {
 	MarkRefreshTokenUsed(ctx context.Context, id int64) error
 	MarkUserEmailVerified(ctx context.Context, arg MarkUserEmailVerifiedParams) (int64, error)
 	RevokeActiveEmailVerificationTokensForUser(ctx context.Context, userID pgtype.UUID) error
+	UpdateUserPasswordHash(ctx context.Context, arg UpdateUserPasswordHashParams) error
 	UpdateUserUsername(ctx context.Context, arg UpdateUserUsernameParams) (User, error)
 }
 

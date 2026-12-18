@@ -142,7 +142,7 @@ func run(logger *slog.Logger) error {
 	registrationHandler.RegisterRoutes(mux)
 
 	sessionManager := usersession.NewManager(pool, func(tx pgx.Tx) usersession.Store { return database.New(tx) })
-	sessionHandler := handler.NewSessionHandler(db, sessionManager, tokenIssuer, logger)
+	sessionHandler := handler.NewSessionHandler(sessionManager, tokenIssuer, logger)
 	sessionHandler.RegisterRoutes(mux)
 
 	jwksHandler := handler.NewJWKSHandler(priv, jwtKey.Kid, logger)
@@ -158,6 +158,7 @@ func run(logger *slog.Logger) error {
 		db,
 		pool,
 		func(tx pgx.Tx) handler.MeStore { return database.New(tx) },
+		sessionManager,
 		authHandshake,
 		logger,
 	)

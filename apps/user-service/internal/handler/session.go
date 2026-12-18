@@ -1,29 +1,20 @@
 package handler
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/session"
-	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
 )
 
-// sessionStore is the narrow database surface used by SessionHandler's login flow.
-type sessionStore interface {
-	GetUserByEmail(ctx context.Context, email string) (database.User, error)
-}
-
-// SessionHandler handles authentication sessions (login and refresh).
+// SessionHandler handles authentication sessions (login, refresh, and logout).
 type SessionHandler struct {
-	store       sessionStore
 	manager     session.Manager
 	tokenIssuer *TokenIssuer
 	logger      *slog.Logger
@@ -31,13 +22,11 @@ type SessionHandler struct {
 
 // NewSessionHandler creates a SessionHandler.
 func NewSessionHandler(
-	store sessionStore,
 	manager session.Manager,
 	tokenIssuer *TokenIssuer,
 	logger *slog.Logger,
 ) *SessionHandler {
 	return &SessionHandler{
-		store:       store,
 		manager:     manager,
 		tokenIssuer: tokenIssuer,
 		logger:      logger,
@@ -75,9 +64,9 @@ func (h *SessionHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := h.store.GetUserByEmail(r.Context(), input.Email)
+	res, err := h.manager.Login(r.Context(), input.Email, input.Password)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, session.ErrInvalidCredentials) {
 			sharedhttp.WriteError(w, http.StatusUnauthorized, "USER_INVALID_CREDENTIALS", "Invalid email or password")
 			return
 		}
@@ -85,26 +74,16 @@ func (h *SessionHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	match, err := auth.ComparePasswordAndHash(input.Password, user.PasswordHash)
-	if err != nil {
-		sharedhttp.WriteInternal(w, r, err, h.logger)
-		return
-	}
-	if !match {
-		sharedhttp.WriteError(w, http.StatusUnauthorized, "USER_INVALID_CREDENTIALS", "Invalid email or password")
-		return
-	}
-
-	accessToken, refreshToken, err := h.tokenIssuer.IssueSession(r.Context(), user.ID, user.Email, user.EmailVerified)
+	accessToken, err := h.tokenIssuer.IssueAccessTokenAt(res.User.ID, res.User.Email, res.User.EmailVerified, res.IssuedAt)
 	if err != nil {
 		sharedhttp.WriteInternal(w, r, err, h.logger)
 		return
 	}
 
 	sharedhttp.WriteJSON(w, http.StatusOK, authSessionResponse{
-		User:         userToResponse(user),
+		User:         userToResponse(res.User),
 		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
+		RefreshToken: res.RefreshToken,
 	})
 }
 
@@ -158,7 +137,7 @@ func (h *SessionHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, err := auth.IssueAccessToken(h.tokenIssuer.privateKey, h.tokenIssuer.kid, rotation.UserID.String(), rotation.Email, rotation.EmailVerified)
+	accessToken, err := h.tokenIssuer.IssueAccessTokenAt(pgtype.UUID{Bytes: rotation.UserID, Valid: true}, rotation.Email, rotation.EmailVerified, rotation.IssuedAt)
 	if err != nil {
 		sharedhttp.WriteInternal(w, r, err, h.logger)
 		return
