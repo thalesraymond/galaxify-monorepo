@@ -28,6 +28,13 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
 
 ## Decisions
 
+- [Ship progression, upgrade costs, and zero-hull recovery (ADR-0023)](../adr/0023-ship-progression-and-zero-hull-recovery.md) —
+  On 2026-12-17, #330 approved direct-spend Ship levels `1..5` (`50 *
+  2^(level - 1)` cost curve, `+5%` multiplicative Expedition success bonus per
+  level above 1, `0.95` cap), budgeted stop-at-full-hull `[3..8]` repairs
+  (#342), and zero-hull recovery (`EXPEDITION_HULL_ZERO` pre-check blocker,
+  Dailies/repairs/upgrades allowed at `0` hull); approved contract, not
+  implemented.
 - [Safe Orbit, streaks, and consistency (ADR-0022)](../adr/0022-safe-orbit-streaks-and-consistency.md) —
   On 2026-12-17, #329 approved account-wide Safe Orbit pause intervals
   (`[starts_at, ends_at)`, `SKIPPED` history outcome, no `daily.missed`
