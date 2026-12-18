@@ -105,10 +105,11 @@ func (m *manager) Repair(ctx context.Context, userID uuid.UUID) (State, error) {
 	state := stateFromDatabase(updated)
 
 	payload, err := json.Marshal(events.ShipStatusUpdated{
-		Version:          1,
+		Version:          events.ShipStatusUpdatedVersion2,
 		UserID:           state.UserID.String(),
 		HullHealth:       int(state.HullHealth),
 		MaterialsBalance: int(state.MaterialsBalance),
+		Revision:         updated.Revision,
 	})
 	if err != nil {
 		return State{}, fmt.Errorf("marshal ship status event: %w", err)

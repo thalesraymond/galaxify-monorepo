@@ -64,10 +64,11 @@ func NewDailyCompletedHandler(
 // the transaction commits.
 func stageShipStatus(ctx context.Context, tx pgx.Tx, userID string, ship database.Ship) error {
 	payload, err := json.Marshal(events.ShipStatusUpdated{
-		Version:          1,
+		Version:          events.ShipStatusUpdatedVersion2,
 		UserID:           userID,
 		HullHealth:       int(ship.HullHealth),
 		MaterialsBalance: int(ship.MaterialsBalance),
+		Revision:         ship.Revision,
 	})
 	if err != nil {
 		return fmt.Errorf("marshal ship status: %w", err)

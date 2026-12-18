@@ -23,8 +23,17 @@ CREATE TABLE expedition_results (
 );
 
 -- Mirrors apps/expedition-service/sql/schema/003_expedition_domain.sql,
--- 004_outbox_request_id.sql, and 005_typed_expedition_reward.sql. Staged here
--- only so sqlc can generate the outbox queries the expedition worker needs.
+-- 004_outbox_request_id.sql, 005_typed_expedition_reward.sql, and
+-- 006_ship_cache_revision.sql. Staged here so sqlc stays aligned with the
+-- service schema.
+CREATE TABLE user_ship_state_cache (
+    user_id           UUID PRIMARY KEY,
+    hull_health       INTEGER NOT NULL CHECK (hull_health BETWEEN 0 AND 100),
+    materials_balance INTEGER NOT NULL CHECK (materials_balance >= 0),
+    revision          BIGINT NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE outbox (
     id           BIGSERIAL PRIMARY KEY,
     event_id     UUID NOT NULL UNIQUE,
