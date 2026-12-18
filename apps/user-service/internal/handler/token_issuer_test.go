@@ -31,7 +31,7 @@ func newTestTokenIssuer(t *testing.T, store refreshTokenStore) *TokenIssuer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewTokenIssuer(priv, "test-key", store)
+	return NewTokenIssuer(StaticSigningKey(priv, "test-key"), store)
 }
 
 func TestIssueSession(t *testing.T) {
@@ -82,7 +82,11 @@ func TestIssueSessionAccessTokenIsValid(t *testing.T) {
 		t.Fatalf("issue session: %v", err)
 	}
 
-	claims, err := auth.VerifyAccessToken(issuer.privateKey.Public(), accessToken)
+	priv, _, err := issuer.keys.SigningKey()
+	if err != nil {
+		t.Fatalf("signing key: %v", err)
+	}
+	claims, err := auth.VerifyAccessToken(priv.Public(), accessToken)
 	if err != nil {
 		t.Fatalf("verify access token: %v", err)
 	}

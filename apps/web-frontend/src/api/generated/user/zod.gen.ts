@@ -167,7 +167,7 @@ export const zUserConfirmEmailVerificationHeaders = z.object({
 export const zUserConfirmEmailVerificationResponse = zConfirmEmailVerificationResponse;
 
 /**
- * JWKS document containing the active key.
+ * JWKS document containing the active key and any non-expired verification-only keys.
  */
 export const zUserJwksResponse = zJwksResponse;
 

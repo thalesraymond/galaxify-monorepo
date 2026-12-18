@@ -177,3 +177,32 @@ func TestFetchJWKS(t *testing.T) {
 		t.Errorf("keys[1].kid = %q, want key-2", keys[1].Kid)
 	}
 }
+
+func TestVerifyAccessTokenWithCache_StrictExpiry(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, Claims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   "user-123",
+			Issuer:    issuer,
+			Audience:  jwt.ClaimStrings{audience},
+			IssuedAt:  jwt.NewNumericDate(now.Add(-16 * time.Minute)),
+			ExpiresAt: jwt.NewNumericDate(now.Add(-1 * time.Second)),
+		},
+		Email: "user@example.com",
+	})
+	tok.Header["kid"] = "key-1"
+	signed, err := tok.SignedString(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cache := NewStaticJWKSCache("key-1", pub)
+	if _, err := VerifyAccessTokenWithCache(context.Background(), cache, signed); err == nil {
+		t.Fatal("expected expired token to be rejected without clock-skew leeway")
+	}
+}

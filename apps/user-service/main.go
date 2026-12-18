@@ -11,18 +11,18 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
+
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/handler"
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/keys"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/mail"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/outbox"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/ratelimit"
 	usersession "github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/session"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/verification"
-	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/rabbitmq"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
@@ -40,6 +40,21 @@ const (
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+
+	if len(os.Args) > 1 {
+		args := os.Args[1:]
+		if args[0] == "keys" {
+			args = args[1:]
+		} else if args[0] != "rotate" && args[0] != "revoke" && args[0] != "status" {
+			fmt.Fprintf(os.Stderr, "unknown command %q; expected keys <rotate|revoke|status>\n", args[0])
+			os.Exit(1)
+		}
+		if err := runKeysCLI(args, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if err := run(logger); err != nil {
 		logger.Error(serviceName+" failed", "error", err)
@@ -60,11 +75,10 @@ func run(logger *slog.Logger) error {
 	timeoutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	// Long-lived context for the event subscriber. The startup ctx above has a
-	// 15s timeout and must NOT be reused for handlers — it expires shortly
-	// after boot, so every handler would fail with "context deadline exceeded".
-	_, subCancel := context.WithCancel(context.Background())
-	defer subCancel()
+	// Long-lived context for background loops. The startup ctx above has a
+	// 15s timeout and must NOT be reused for handlers or reloaders.
+	reloadCtx, reloadCancel := context.WithCancel(context.Background())
+	defer reloadCancel()
 
 	pool, err := pgxpool.New(timeoutCtx, dbURL)
 	if err != nil {
@@ -88,32 +102,31 @@ func run(logger *slog.Logger) error {
 	}
 
 	publisher, err := events.NewPublisher(ch) // Initialize the publisher
-
 	if err != nil {
 		return fmt.Errorf("create publisher: %w", err)
 	}
-
 	defer publisher.Close()
 
 	logger.Info(serviceName + ": connected to PostgreSQL and RabbitMQ")
 
-	logger.Info("Generating or Checking Existance of Signing Keys")
+	logger.Info("Bootstrapping and loading signing keyring")
 
 	mux := http.NewServeMux()
 	db := database.New(pool)
-	jwtKey, err := getKeyPair(db)
-	if err != nil {
-		return fmt.Errorf("failed to get JWT key: %w", err)
+	if _, err := keys.BootstrapActiveKey(timeoutCtx, db); err != nil {
+		return fmt.Errorf("failed to bootstrap active signing key: %w", err)
 	}
-	priv, _, err := auth.LoadPrivatePublicKeyPair(jwtKey.PrivateKey)
-	if err != nil {
-		return fmt.Errorf("failed to load JWT key pair: %w", err)
+
+	keyring := keys.NewKeyring(db, logger)
+	if err := keyring.Reload(timeoutCtx); err != nil {
+		return fmt.Errorf("failed to load signing keyring: %w", err)
 	}
+	go keyring.StartPeriodicReload(reloadCtx)
 
 	healthHandler := handler.NewUserHealthHandler(serviceName)
 	healthHandler.RegisterHealthRoutes(mux)
 
-	tokenIssuer := handler.NewTokenIssuer(priv, jwtKey.Kid, db)
+	tokenIssuer := handler.NewTokenIssuer(keyring, db)
 
 	mailSender, err := mail.NewSenderFromEnv()
 	if err != nil {
@@ -145,14 +158,10 @@ func run(logger *slog.Logger) error {
 	sessionHandler := handler.NewSessionHandler(sessionManager, tokenIssuer, logger)
 	sessionHandler.RegisterRoutes(mux)
 
-	jwksHandler := handler.NewJWKSHandler(priv, jwtKey.Kid, logger)
+	jwksHandler := handler.NewJWKSHandler(keyring, logger)
 	jwksHandler.RegisterRoutes(mux)
 
-	// Auth handshake for protected routes. User-service owns the signing key,
-	// so we use a static cache pre-populated with the active public key
-	// instead of fetching from the JWKS endpoint (which isn't running yet).
-	staticCache := auth.NewStaticJWKSCache(jwtKey.Kid, priv.Public())
-	authHandshake := sharedhttp.NewAuthHandshake(staticCache)
+	authHandshake := sharedhttp.NewAuthHandshake(keyring)
 
 	meHandler := handler.NewMeHandler(
 		db,
@@ -198,6 +207,7 @@ func run(logger *slog.Logger) error {
 		return nil
 	case s := <-sig:
 		logger.Info(serviceName+": shutting down", "signal", s.String())
+		reloadCancel()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
@@ -212,32 +222,4 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
-}
-
-func getKeyPair(querier database.Querier) (database.JwtKey, error) {
-	existingKey, err := querier.GetLatestSigningKey(context.Background())
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return database.JwtKey{}, fmt.Errorf("failed to get latest signing key: %w", err)
-	}
-
-	if existingKey.Kid != "" {
-		return existingKey, nil // Key already exists, no need to generate a new one
-	}
-
-	privatePEM, publicPEM, err := auth.GeneratePrivatePublicKeyPair()
-	if err != nil {
-		return database.JwtKey{}, fmt.Errorf("failed to generate key pair: %w", err)
-	}
-
-	createdKey, err := querier.InsertSigningKey(context.Background(), database.InsertSigningKeyParams{
-		Kid:        uuid.New().String(),
-		PublicKey:  publicPEM,
-		PrivateKey: privatePEM,
-	})
-
-	if err != nil {
-		return database.JwtKey{}, fmt.Errorf("failed to insert signing key into database: %w", err)
-	}
-
-	return createdKey, nil
 }
