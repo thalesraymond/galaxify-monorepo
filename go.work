@@ -8,4 +8,5 @@ use (
 	./pkg
 	./workers/daily-cron
 	./workers/expedition-worker
+	./workers/outbox-relay
 )

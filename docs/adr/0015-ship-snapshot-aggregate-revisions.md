@@ -1,6 +1,6 @@
 # ADR-0015: Order Ship Snapshots by Aggregate Revision
 
-- **Status:** Accepted; approved contract, not implemented
+- **Status:** Accepted; implemented (#324)
 - **Date:** 2026-11-15
 - **Source:** Maintainer decisions during triage of [#324](https://github.com/thalesraymond/galaxify-monorepo/issues/324)
 - **Extends:** ADR-0005 event contracts and ADR-0010 idempotent consumers

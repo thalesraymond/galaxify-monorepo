@@ -1,6 +1,6 @@
 # ADR-0016: Scheduled per-database outbox relay jobs
 
-- **Status:** Accepted; approved contract, not implemented
+- **Status:** Accepted; implemented in #334
 - **Date:** 2026-11-16
 - **Source:** Maintainer decisions on [#322](https://github.com/thalesraymond/galaxify-monorepo/issues/322)
 - **Supersedes in part:** ADR-0004's HTTP-only triggering decision (takes
