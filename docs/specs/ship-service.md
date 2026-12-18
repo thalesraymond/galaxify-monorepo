@@ -4,7 +4,7 @@ This document defines the implementation details for the Ship Service (Phase 1).
 
 ## Domain Model
 
-- **Ship**: `{ user_id (PK, UUID), hull_health (integer [0..100], default 100), materials_balance (integer, default 0), level (integer, default 1), updated_at (timestamptz) }`
+- **Ship**: `{ user_id (PK, UUID), hull_health (integer [0..100], default 100), materials_balance (integer, default 0), level (integer, default 1), revision (bigint >= 0, default 0), updated_at (timestamptz) }`
   - 1 row per user.
   - For Phase 1, `level` remains statically at 1 (upgrades are out of scope).
 
@@ -66,8 +66,8 @@ Consumers that change existing Ship state stage `ship.status_updated` in the out
 Events are staged in the `outbox` table inside the domain transaction and later published to the `galaxify.events` exchange by the outbox drainer, using `pkg/events.Publisher`.
 
 - **`ship.status_updated`**:
-  - Staged whenever hull or materials change on an existing Ship, in the same transaction as the state write; delivered to the broker asynchronously.
-  - Payload: `{ "version": 1, "user_id": "...", "hull_health": ..., "materials_balance": ... }`
+  - Staged whenever an existing Ship is updated, in the same transaction as the state write and atomic `revision = revision + 1`; delivered to the broker asynchronously.
+  - Payload (version 2): `{ "version": 2, "user_id": "...", "hull_health": ..., "materials_balance": ..., "revision": ... }`
 
 ## Out of Scope (Phase 1)
 
@@ -75,20 +75,53 @@ Events are staged in the `outbox` table inside the domain transaction and later 
 - Multiple ships per user
 - Equipment slots, fuel, customization, ship naming
 
-## Approved follow-up: Ship snapshot revisions (#324)
+## Ship snapshot revisions and cutover procedure (#324)
 
-**Status: approved contract, not implemented.** The Phase 1 behavior above
-remains the delivered baseline until #324 lands.
+**Status: implemented (#324).**
 
 [ADR-0015](../adr/0015-ship-snapshot-aggregate-revisions.md) defines the
-approved revision and cutover contract. Every successful existing-Ship write
-atomically advances its revision and stages a matching version 2 snapshot,
-including writes that leave values unchanged. Rollbacks and duplicate-event
-suppression do not advance it. New-Player provisioning remains revision 0
-without a snapshot; its first subsequent write emits revision 1.
+revision and cutover contract. Every successful existing-Ship write atomically
+increments `revision` (`BIGINT >= 0`, failing on overflow) and stages a matching
+version 2 `ship.status_updated` snapshot, including writes that leave values
+unchanged. Rollbacks, rejections, and duplicate-event suppression do not advance
+`revision`. New-Player provisioning remains `revision = 0` without a snapshot;
+its first subsequent write emits `revision = 1`.
 
-Existing Ships require a resumable authoritative revision 1 baseline backfill
-and explicit shared-outbox publication during maintenance. Normal Ship
-writers remain paused until Expedition baseline application is verified.
-The one-off maintenance command is included in #324; the general scheduled
-relay and funding serialization remain separate work.
+### Coordinated maintenance cutover (`ship-revision-cutover`)
+
+The one-off operator command lives at
+`apps/ship-service/cmd/ship-revision-cutover`:
+
+1. **Pause all Ship writers**: Block state-changing HTTP traffic and pause all
+   Ship domain-event consumers (`daily.completed`, `daily.missed`,
+   `expedition.launched`, `expedition.completed`, `user.created`). Keep
+   Expedition launches unavailable. Let in-flight transactions finish and stop
+   old instances.
+2. **Apply schema migrations**: Apply `apps/ship-service/sql/schema/005_ships_revision.sql`
+   and `apps/expedition-service/sql/schema/006_ship_cache_revision.sql`.
+   Existing Ships and cache rows start at `revision = 0`; existing cache values
+   are retained until baseline application. Preserve queued RabbitMQ events and
+   existing outbox rows (do not purge queues).
+3. **Preflight (read-only)**: Run `ship-revision-cutover --dry-run` with both
+   `--ship-db-url` and `--expedition-db-url` to inspect counts without mutating
+   data.
+4. **Start upgraded Expedition consumer and run cutover**: Start the upgraded
+   `expedition-service` snapshot consumer (which applies v2 snapshots strictly by
+   revision and acknowledges legacy v1 snapshots), then run:
+   - `ship-revision-cutover --step=backfill` (atomically sets `revision = 1` on
+     `revision = 0` Ships and stages matching v2 baselines in `outbox`; resumable
+     on failure).
+   - `ship-revision-cutover --step=drain` (drains `outbox` via the shared
+     `events.OutboxDrainer` preserving `event_id`s; fails if any pending rows
+     remain).
+   - `ship-revision-cutover --step=verify` (verifies every authoritative Ship
+     has `revision >= 1` and matching `revision`, `hull_health`, and
+     `materials_balance` in `user_ship_state_cache`, and fails if any cache row
+     is missing, mismatched, or orphaned).
+   (Or `--step=all --verify-timeout=30s`.)
+5. **Fix-forward rule**: Publication or verification failure leaves maintenance
+   in place. Once version 2 publication is enabled, recover by fixing forward; do
+   not restart old writers or revision-blind consumers.
+6. **Reopen**: Only after `verify` passes, resume upgraded Ship writers and
+   normal traffic so queued domain events (such as `daily.*`) process normally
+   and emit `revision >= 2` snapshots.
