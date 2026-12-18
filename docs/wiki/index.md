@@ -28,6 +28,14 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
 
 ## Decisions
 
+- [Safe Orbit, streaks, and consistency (ADR-0022)](../adr/0022-safe-orbit-streaks-and-consistency.md) —
+  On 2026-12-17, #329 approved account-wide Safe Orbit pause intervals
+  (`[starts_at, ends_at)`, `SKIPPED` history outcome, no `daily.missed`
+  emission, 1-hour minimum, no retroactivity), per-Daily streaks (`SKIPPED`
+  transparent), and read-time consistency (`completed / (completed + missed)`
+  over rolling 7- and 30-day windows); approved contract, not implemented. The
+  Phase 1 baseline without pauses, streaks, or consistency remains in effect
+  until #341, #350, and #351 ship.
 - [Distributed trace context propagation (ADR-0019)](../adr/0019-distributed-trace-context-propagation.md) —
   On 2026-12-17, #326 implemented W3C `traceparent`/`tracestate` propagation
   across `pkg/telemetry`, `pkg/sharedhttp` (`TracingMiddleware`, `NewSlogHandler`),
