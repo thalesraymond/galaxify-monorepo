@@ -17,6 +17,7 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 const userDeletedEventType = "user.deleted"
@@ -202,11 +203,14 @@ func (h *MeHandler) DeleteMe(w http.ResponseWriter, r *http.Request, userID stri
 		return
 	}
 	requestID := sharedhttp.RequestIDFromContext(r.Context())
+	traceparent, tracestate := telemetry.InjectTraceContext(r.Context())
 	if err := store.InsertOutbox(r.Context(), database.InsertOutboxParams{
-		EventID:   pgtype.UUID{Bytes: uuid.New(), Valid: true},
-		EventType: userDeletedEventType,
-		Payload:   eventPayload,
-		RequestID: pgtype.Text{String: requestID, Valid: requestID != ""},
+		EventID:     pgtype.UUID{Bytes: uuid.New(), Valid: true},
+		EventType:   userDeletedEventType,
+		Payload:     eventPayload,
+		RequestID:   pgtype.Text{String: requestID, Valid: requestID != ""},
+		Traceparent: pgtype.Text{String: traceparent, Valid: traceparent != ""},
+		Tracestate:  pgtype.Text{String: tracestate, Valid: tracestate != ""},
 	}); err != nil {
 		sharedhttp.WriteInternal(w, r, err, h.logger)
 		return

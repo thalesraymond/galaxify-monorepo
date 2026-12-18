@@ -1,6 +1,6 @@
 -- name: InsertOutbox :exec
-INSERT INTO outbox (event_id, event_type, payload, request_id)
-VALUES ($1, $2, $3, $4);
+INSERT INTO outbox (event_id, event_type, payload, request_id, traceparent, tracestate)
+VALUES ($1, $2, $3, $4, $5, $6);
 
 -- name: ListPendingOutbox :many
 SELECT * FROM outbox

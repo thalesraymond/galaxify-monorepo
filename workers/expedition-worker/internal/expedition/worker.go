@@ -15,9 +15,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 	"github.com/thalesraymond/galaxify-monorepo/workers/expedition-worker/internal/database"
 )
 
@@ -148,11 +151,18 @@ func (w *Worker) resolveBatch(ctx context.Context, now time.Time) (int, error) {
 		}
 
 		for _, expedition := range expeditions {
+			itemCtx, span := otel.Tracer("galaxify/expedition-worker").Start(ctx, "expedition.resolve")
 			status, outcome, reward := settleExpedition(expedition, w.roll)
-			if err := tx.ResolveExpedition(ctx, expedition.ID, status, now); err != nil {
+			if err := tx.ResolveExpedition(itemCtx, expedition.ID, status, now); err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				span.End()
 				return err
 			}
-			if err := tx.InsertExpeditionResult(ctx, expedition.ID, outcome, int32(reward)); err != nil {
+			if err := tx.InsertExpeditionResult(itemCtx, expedition.ID, outcome, int32(reward)); err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				span.End()
 				return err
 			}
 			payload, err := json.Marshal(events.ExpeditionCompleted{
@@ -163,15 +173,25 @@ func (w *Worker) resolveBatch(ctx context.Context, now time.Time) (int, error) {
 				MaterialsReward: reward,
 			})
 			if err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				span.End()
 				return fmt.Errorf("marshal expedition.completed event: %w", err)
 			}
-			if err := tx.InsertOutbox(ctx, database.InsertOutboxParams{
-				EventID:   pgtype.UUID{Bytes: uuid.New(), Valid: true},
-				EventType: EventTypeCompleted,
-				Payload:   payload,
+			traceparent, tracestate := telemetry.InjectTraceContext(itemCtx)
+			if err := tx.InsertOutbox(itemCtx, database.InsertOutboxParams{
+				EventID:     pgtype.UUID{Bytes: uuid.New(), Valid: true},
+				EventType:   EventTypeCompleted,
+				Payload:     payload,
+				Traceparent: pgtype.Text{String: traceparent, Valid: traceparent != ""},
+				Tracestate:  pgtype.Text{String: tracestate, Valid: tracestate != ""},
 			}); err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
+				span.End()
 				return err
 			}
+			span.End()
 		}
 
 		resolved = len(expeditions)

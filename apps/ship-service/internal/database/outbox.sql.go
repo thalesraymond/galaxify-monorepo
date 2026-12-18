@@ -23,15 +23,17 @@ func (q *Queries) CountPendingOutbox(ctx context.Context) (int64, error) {
 }
 
 const insertOutbox = `-- name: InsertOutbox :exec
-INSERT INTO outbox (event_id, event_type, payload, request_id)
-VALUES ($1, $2, $3, $4)
+INSERT INTO outbox (event_id, event_type, payload, request_id, traceparent, tracestate)
+VALUES ($1, $2, $3, $4, $5, $6)
 `
 
 type InsertOutboxParams struct {
-	EventID   pgtype.UUID
-	EventType string
-	Payload   []byte
-	RequestID pgtype.Text
+	EventID     pgtype.UUID
+	EventType   string
+	Payload     []byte
+	RequestID   pgtype.Text
+	Traceparent pgtype.Text
+	Tracestate  pgtype.Text
 }
 
 func (q *Queries) InsertOutbox(ctx context.Context, arg InsertOutboxParams) error {
@@ -40,12 +42,14 @@ func (q *Queries) InsertOutbox(ctx context.Context, arg InsertOutboxParams) erro
 		arg.EventType,
 		arg.Payload,
 		arg.RequestID,
+		arg.Traceparent,
+		arg.Tracestate,
 	)
 	return err
 }
 
 const listPendingOutbox = `-- name: ListPendingOutbox :many
-SELECT id, event_id, event_type, payload, request_id, status, created_at, published_at FROM outbox
+SELECT id, event_id, event_type, payload, request_id, status, created_at, published_at, traceparent, tracestate FROM outbox
 WHERE status = 'PENDING'
 ORDER BY created_at ASC
 LIMIT $1
@@ -70,6 +74,8 @@ func (q *Queries) ListPendingOutbox(ctx context.Context, limit int32) ([]Outbox,
 			&i.Status,
 			&i.CreatedAt,
 			&i.PublishedAt,
+			&i.Traceparent,
+			&i.Tracestate,
 		); err != nil {
 			return nil, err
 		}

@@ -12,15 +12,17 @@ import (
 )
 
 const insertOutbox = `-- name: InsertOutbox :exec
-INSERT INTO outbox (event_id, event_type, payload, request_id)
-VALUES ($1, $2, $3, $4)
+INSERT INTO outbox (event_id, event_type, payload, request_id, traceparent, tracestate)
+VALUES ($1, $2, $3, $4, $5, $6)
 `
 
 type InsertOutboxParams struct {
-	EventID   pgtype.UUID
-	EventType string
-	Payload   []byte
-	RequestID pgtype.Text
+	EventID     pgtype.UUID
+	EventType   string
+	Payload     []byte
+	RequestID   pgtype.Text
+	Traceparent pgtype.Text
+	Tracestate  pgtype.Text
 }
 
 func (q *Queries) InsertOutbox(ctx context.Context, arg InsertOutboxParams) error {
@@ -29,12 +31,14 @@ func (q *Queries) InsertOutbox(ctx context.Context, arg InsertOutboxParams) erro
 		arg.EventType,
 		arg.Payload,
 		arg.RequestID,
+		arg.Traceparent,
+		arg.Tracestate,
 	)
 	return err
 }
 
 const listPendingOutbox = `-- name: ListPendingOutbox :many
-SELECT id, event_id, event_type, payload, status, created_at, published_at, request_id FROM outbox
+SELECT id, event_id, event_type, payload, status, created_at, published_at, request_id, traceparent, tracestate FROM outbox
 WHERE status = 'PENDING'
 ORDER BY created_at ASC
 LIMIT $1
@@ -59,6 +63,8 @@ func (q *Queries) ListPendingOutbox(ctx context.Context, limit int32) ([]Outbox,
 			&i.CreatedAt,
 			&i.PublishedAt,
 			&i.RequestID,
+			&i.Traceparent,
+			&i.Tracestate,
 		); err != nil {
 			return nil, err
 		}

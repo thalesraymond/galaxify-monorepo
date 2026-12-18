@@ -41,6 +41,7 @@ type ErrorDetails struct {
 // message. Codes are not derivable from the HTTP status — they are orthogonal,
 // so clients branch on code, not status.
 func WriteError(w http.ResponseWriter, status int, code, message string) {
+	recordErrorCode(w, code)
 	WriteJSON(w, status, ErrorResponse{
 		Error: ErrorBody{
 			Code:    code,
@@ -53,6 +54,7 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 // code VALIDATION_FAILED and a flat {field: human_message} map describing each
 // failing field.
 func WriteValidationError(w http.ResponseWriter, fieldErrors map[string]string) {
+	recordErrorCode(w, "VALIDATION_FAILED")
 	WriteJSON(w, http.StatusUnprocessableEntity, ErrorResponse{
 		Error: ErrorBody{
 			Code:    "VALIDATION_FAILED",
@@ -66,9 +68,27 @@ func WriteValidationError(w http.ResponseWriter, fieldErrors map[string]string) 
 // logs the underlying error with the request_id so support can correlate logs
 // to the failed request. The X-Request-Id response header is the lookup key.
 func WriteInternal(w http.ResponseWriter, r *http.Request, err error, logger *slog.Logger) {
-	logger.Error("internal error",
+	logger.ErrorContext(r.Context(), "internal error",
 		"request_id", RequestIDFromContext(r.Context()),
 		"error", err,
 	)
 	WriteError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "An unexpected error occurred")
+}
+
+type errorCodeRecorder interface {
+	RecordErrorCode(code string)
+}
+
+func recordErrorCode(w http.ResponseWriter, code string) {
+	for w != nil {
+		if rec, ok := w.(errorCodeRecorder); ok {
+			rec.RecordErrorCode(code)
+			return
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		w = unwrapper.Unwrap()
+	}
 }

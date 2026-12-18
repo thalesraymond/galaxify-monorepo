@@ -11,8 +11,13 @@ import (
 	"time"
 
 	"github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 const (
@@ -259,19 +264,46 @@ func (s *Subscriber) Start(ctx context.Context) error {
 
 func (s *Subscriber) handleDelivery(ctx context.Context, handlers map[string]HandlerFunc, msg amqp091.Delivery) {
 	handlerCtx := ctx
+	var requestID string
 	if msg.Headers != nil {
-		if requestID, ok := msg.Headers[headerRequestID].(string); ok {
-			handlerCtx = sharedhttp.WithRequestID(handlerCtx, requestID)
+		if rid, ok := msg.Headers[headerRequestID].(string); ok {
+			requestID = rid
+			handlerCtx = sharedhttp.WithRequestID(handlerCtx, rid)
 		}
+		handlerCtx = telemetry.ExtractAMQPHeaders(handlerCtx, msg.Headers)
 	}
+
+	spanOpts := []trace.SpanStartOption{
+		trace.WithSpanKind(trace.SpanKindConsumer),
+	}
+	attrs := []attribute.KeyValue{
+		attribute.String("event.type", msg.RoutingKey),
+	}
+	if requestID != "" {
+		attrs = append(attrs, attribute.String("request_id", requestID))
+	}
+	if retryCount, ok := telemetry.RetryCountFromHeaders(msg.Headers); ok {
+		attrs = append(attrs, attribute.Int("retry_count", retryCount))
+	}
+	spanOpts = append(spanOpts, trace.WithAttributes(attrs...))
+	if priorSC, ok := telemetry.PriorSpanContextFromHeaders(msg.Headers); ok {
+		spanOpts = append(spanOpts, trace.WithLinks(trace.Link{SpanContext: priorSC}))
+	}
+
+	handlerCtx, span := otel.Tracer("galaxify/events").Start(
+		handlerCtx,
+		msg.RoutingKey+" process",
+		spanOpts...,
+	)
 
 	handler, ok := handlers[msg.RoutingKey]
 	if !ok {
-		s.logger.Warn("No handler registered for event type",
+		span.End()
+		s.logger.WarnContext(handlerCtx, "No handler registered for event type",
 			"event_type", msg.RoutingKey,
 		)
 		if nackErr := msg.Nack(false, false); nackErr != nil {
-			s.logger.Error("Failed to nack message",
+			s.logger.ErrorContext(handlerCtx, "Failed to nack message",
 				"event_type", msg.RoutingKey,
 				"error", nackErr,
 			)
@@ -281,15 +313,20 @@ func (s *Subscriber) handleDelivery(ctx context.Context, handlers map[string]Han
 
 	handlerErr := handler(handlerCtx, msg.RoutingKey, msg.Body)
 	if handlerErr == nil {
+		span.End()
 		_ = msg.Ack(false)
 		return
 	}
+
+	span.RecordError(handlerErr)
+	span.SetStatus(codes.Error, handlerErr.Error())
 
 	eventID := extractEventID(msg.Body)
 
 	// During graceful shutdown, requeue without burning retry budget or dead-lettering.
 	if ctx.Err() != nil {
-		s.logger.Warn("Handler interrupted by subscriber shutdown, requeuing",
+		span.End()
+		s.logger.WarnContext(handlerCtx, "Handler interrupted by subscriber shutdown, requeuing",
 			"event_id", eventID,
 			"event_type", msg.RoutingKey,
 			"error", handlerErr,
@@ -303,7 +340,8 @@ func (s *Subscriber) handleDelivery(ctx context.Context, handlers map[string]Han
 
 	if retryable && attempt < len(s.retrySchedule) {
 		if s.retryPublisher == nil {
-			s.logger.Error("Retryable error encountered without a retry publisher, requeuing",
+			span.End()
+			s.logger.ErrorContext(handlerCtx, "Retryable error encountered without a retry publisher, requeuing",
 				"event_id", eventID,
 				"event_type", msg.RoutingKey,
 				"retry_count", attempt,
@@ -316,10 +354,12 @@ func (s *Subscriber) handleDelivery(ctx context.Context, handlers map[string]Han
 
 		nextTier := attempt + 1
 		tierExchange := retryTierExchangeName(s.serviceName, nextTier)
-		publishing := buildRetryPublishing(s.serviceName, msg, nextTier, handlerErr)
+		publishing := buildRetryPublishing(s.serviceName, msg, nextTier, handlerErr, span.SpanContext())
 
-		if pubErr := s.retryPublisher.PublishRetry(ctx, tierExchange, msg.RoutingKey, publishing); pubErr != nil {
-			s.logger.Error("Failed to publish delayed retry, requeuing source delivery",
+		if pubErr := s.retryPublisher.PublishRetry(handlerCtx, tierExchange, msg.RoutingKey, publishing); pubErr != nil {
+			span.RecordError(pubErr)
+			span.End()
+			s.logger.ErrorContext(handlerCtx, "Failed to publish delayed retry, requeuing source delivery",
 				"event_id", eventID,
 				"event_type", msg.RoutingKey,
 				"retry_count", attempt,
@@ -330,7 +370,8 @@ func (s *Subscriber) handleDelivery(ctx context.Context, handlers map[string]Han
 			return
 		}
 
-		s.logger.Warn("Scheduled delayed consumer retry",
+		span.End()
+		s.logger.WarnContext(handlerCtx, "Scheduled delayed consumer retry",
 			"event_id", eventID,
 			"event_type", msg.RoutingKey,
 			"retry_count", nextTier,
@@ -346,7 +387,8 @@ func (s *Subscriber) handleDelivery(ctx context.Context, handlers map[string]Han
 	if retryable {
 		classification = "exhausted"
 	}
-	s.logger.Error("Handler error, dead-lettering message",
+	span.End()
+	s.logger.ErrorContext(handlerCtx, "Handler error, dead-lettering message",
 		"event_id", eventID,
 		"event_type", msg.RoutingKey,
 		"retry_count", attempt,
@@ -493,7 +535,7 @@ func retryCountFromHeaders(headers amqp091.Table) int {
 	}
 }
 
-func buildRetryPublishing(serviceName string, msg amqp091.Delivery, nextTier int, handlerErr error) amqp091.Publishing {
+func buildRetryPublishing(serviceName string, msg amqp091.Delivery, nextTier int, handlerErr error, priorSpan trace.SpanContext) amqp091.Publishing {
 	var headers amqp091.Table
 	if msg.Headers != nil {
 		headers = maps.Clone(msg.Headers)
@@ -509,6 +551,9 @@ func buildRetryPublishing(serviceName string, msg amqp091.Delivery, nextTier int
 		headers[headerFirstFailureAt] = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	headers[headerLastError] = sanitizeHeaderError(handlerErr)
+	if priorTP := telemetry.InjectTraceContextString(priorSpan); priorTP != "" {
+		headers[telemetry.PriorSpanContextHeader] = priorTP
+	}
 
 	contentType := msg.ContentType
 	if contentType == "" {

@@ -4,10 +4,16 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 type ctxKey int
@@ -106,4 +112,92 @@ type responseWriter struct {
 func (rw *responseWriter) WriteHeader(status int) {
 	rw.Header().Set("X-Request-Id", rw.requestID)
 	rw.ResponseWriter.WriteHeader(status)
+}
+
+func (rw *responseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
+}
+
+// TracingMiddleware extracts W3C traceparent/tracestate from incoming HTTP
+// headers (safely starting a fresh root trace on absent or malformed headers),
+// opens a SpanKindServer span named with the low-cardinality method + route
+// pattern, and records HTTP status, request_id, and Galaxify error.code.
+func TracingMiddleware(next http.Handler) http.Handler {
+	tracer := otel.Tracer("galaxify/http")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := telemetry.ExtractHTTPHeaders(r.Context(), r.Header)
+
+		attrs := []attribute.KeyValue{
+			attribute.String("http.request.method", r.Method),
+		}
+		if reqID := RequestIDFromContext(ctx); reqID != "" {
+			attrs = append(attrs, attribute.String("request_id", reqID))
+		}
+
+		ctx, span := tracer.Start(
+			ctx,
+			r.Method,
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(attrs...),
+		)
+		defer span.End()
+
+		rw := &tracingResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		r = r.WithContext(ctx)
+		next.ServeHTTP(rw, r)
+
+		spanName, routePattern := spanNameFromPattern(r.Method, r.Pattern)
+		span.SetName(spanName)
+		if routePattern != "" {
+			span.SetAttributes(attribute.String("http.route", routePattern))
+		}
+		span.SetAttributes(attribute.Int("http.response.status_code", rw.status))
+		if rw.errorCode != "" {
+			span.SetAttributes(attribute.String("error.code", rw.errorCode))
+		}
+		if rw.status >= http.StatusInternalServerError {
+			span.SetStatus(codes.Error, http.StatusText(rw.status))
+		}
+	})
+}
+
+func spanNameFromPattern(method, pattern string) (spanName, route string) {
+	if pattern == "" {
+		return method, ""
+	}
+	if strings.HasPrefix(pattern, method+" ") {
+		return pattern, strings.TrimPrefix(pattern, method+" ")
+	}
+	return method + " " + pattern, pattern
+}
+
+type tracingResponseWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+	errorCode   string
+}
+
+func (rw *tracingResponseWriter) WriteHeader(status int) {
+	if !rw.wroteHeader {
+		rw.status = status
+		rw.wroteHeader = true
+	}
+	rw.ResponseWriter.WriteHeader(status)
+}
+
+func (rw *tracingResponseWriter) Write(b []byte) (int, error) {
+	if !rw.wroteHeader {
+		rw.status = http.StatusOK
+		rw.wroteHeader = true
+	}
+	return rw.ResponseWriter.Write(b)
+}
+
+func (rw *tracingResponseWriter) RecordErrorCode(code string) {
+	rw.errorCode = code
+}
+
+func (rw *tracingResponseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
 }

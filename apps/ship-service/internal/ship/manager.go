@@ -16,6 +16,7 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/apps/ship-service/internal/database"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 var (
@@ -114,11 +115,14 @@ func (m *manager) Repair(ctx context.Context, userID uuid.UUID) (State, error) {
 		return State{}, fmt.Errorf("marshal ship status event: %w", err)
 	}
 	requestID := sharedhttp.RequestIDFromContext(ctx)
+	traceparent, tracestate := telemetry.InjectTraceContext(ctx)
 	if err := store.InsertOutbox(ctx, database.InsertOutboxParams{
-		EventID:   pgtype.UUID{Bytes: uuid.New(), Valid: true},
-		EventType: statusUpdatedEventType,
-		Payload:   payload,
-		RequestID: pgtype.Text{String: requestID, Valid: requestID != ""},
+		EventID:     pgtype.UUID{Bytes: uuid.New(), Valid: true},
+		EventType:   statusUpdatedEventType,
+		Payload:     payload,
+		RequestID:   pgtype.Text{String: requestID, Valid: requestID != ""},
+		Traceparent: pgtype.Text{String: traceparent, Valid: traceparent != ""},
+		Tracestate:  pgtype.Text{String: tracestate, Valid: tracestate != ""},
 	}); err != nil {
 		return State{}, fmt.Errorf("insert ship status outbox event: %w", err)
 	}

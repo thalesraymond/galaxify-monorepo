@@ -313,3 +313,11 @@ interaction, non-punitive `FAILED` expiry, and `ship-service`
 `fleet_reward_ledger` + `deleted_users` tombstone idempotency. Chat, trading,
 pooled spending, rankings, and public discovery are excluded. Downstream
 implementation is tracked in `#346`, `#354`, and `#357`.
+
+## [2026-12-17] implement | Propagate W3C trace context across HTTP, outbox, and RabbitMQ (#326)
+
+Implemented `pkg/telemetry`, `sharedhttp.TracingMiddleware` + `sharedhttp.NewSlogHandler`,
+ambient-span-isolated `OutboxDrainer.Drain` with `outbox.drain` Span Links,
+AMQP `Publisher`/`Subscriber` W3C propagation and sibling retry links,
+migrations and `sqlc` updates across all 4 services and 2 workers, Jaeger in
+`docker-compose.yml`, and [ADR-0019](../adr/0019-distributed-trace-context-propagation.md).

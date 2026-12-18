@@ -12,18 +12,32 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 // OutboxRecord is a transport-neutral pending event claimed from a service outbox.
 type OutboxRecord struct {
-	ID         int64
-	EventID    string
-	EventType  string
-	Payload    json.RawMessage
-	RequestID  string
-	OccurredAt time.Time
+	ID          int64
+	EventID     string
+	EventType   string
+	Payload     json.RawMessage
+	RequestID   string
+	Traceparent string
+	Tracestate  string
+	OccurredAt  time.Time
+}
+
+// WithTrace attaches W3C traceparent and bounded tracestate to the OutboxRecord.
+func (r OutboxRecord) WithTrace(traceparent, tracestate string) OutboxRecord {
+	r.Traceparent = traceparent
+	r.Tracestate = telemetry.SanitizeTracestate(tracestate)
+	return r
 }
 
 // NewOutboxRecord maps the common outbox columns shared by every service's
@@ -152,40 +166,90 @@ func (drainer *OutboxDrainer) DrainBatch(ctx context.Context, maxRows int32) Dra
 	drainer.mu.Lock()
 	defer drainer.mu.Unlock()
 
-	batch, err := drainer.beginBatch(ctx)
+	// Strip any ambient span or request_id inherited from DrainAfterRequest's
+	// triggering HTTP request so queued rows never inherit an unrelated trace.
+	cleanCtx := trace.ContextWithSpan(ctx, nil)
+	cleanCtx = sharedhttp.WithRequestID(cleanCtx, "")
+
+	tracer := otel.Tracer("galaxify/events")
+	drainCtx, drainSpan := tracer.Start(cleanCtx, "outbox.drain", trace.WithSpanKind(trace.SpanKindInternal))
+	defer drainSpan.End()
+
+	batch, err := drainer.beginBatch(drainCtx)
 	if err != nil {
-		drainer.logger.WarnContext(ctx, "begin outbox drain transaction", "error", err)
+		drainSpan.RecordError(err)
+		drainSpan.SetStatus(codes.Error, err.Error())
+		drainer.logger.WarnContext(drainCtx, "begin outbox drain transaction", "error", err)
 		return DrainResult{Err: fmt.Errorf("begin outbox drain transaction: %w", err)}
 	}
 	defer func() {
-		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(drainCtx), rollbackTimeout)
 		defer cancel()
 		_ = batch.Rollback(rollbackCtx)
 	}()
 
-	records, err := batch.ListPending(ctx, maxRows)
+	records, err := batch.ListPending(drainCtx, maxRows)
 	if err != nil {
-		drainer.logger.WarnContext(ctx, "list pending outbox events", "error", err)
+		drainSpan.RecordError(err)
+		drainSpan.SetStatus(codes.Error, err.Error())
+		drainer.logger.WarnContext(drainCtx, "list pending outbox events", "error", err)
 		return DrainResult{Err: fmt.Errorf("list pending outbox events: %w", err)}
 	}
+	drainSpan.SetAttributes(attribute.Int("outbox.batch_size", len(records)))
 
 	result := DrainResult{Claimed: len(records)}
 	for _, record := range records {
-		publishCtx := sharedhttp.WithRequestID(ctx, record.RequestID)
-		if err := drainer.publisher.Publish(publishCtx, record.EventType, record.Payload, WithEventID(record.EventID), WithOccurredAt(record.OccurredAt)); err != nil {
-			drainer.logger.WarnContext(ctx, "publish outbox event", "event_id", record.EventID, "event_type", record.EventType, "error", err)
+		rowCtx := trace.ContextWithSpan(drainCtx, nil)
+		rowCtx = sharedhttp.WithRequestID(rowCtx, record.RequestID)
+		rowCtx = telemetry.ExtractTraceContext(rowCtx, record.Traceparent, record.Tracestate)
+
+		if record.Traceparent != "" && !trace.SpanContextFromContext(rowCtx).IsValid() {
+			drainer.logger.DebugContext(rowCtx, "ignoring invalid outbox traceparent",
+				"event_id", record.EventID,
+				"event_type", record.EventType,
+			)
+		}
+
+		attrs := []attribute.KeyValue{
+			attribute.String("event.id", record.EventID),
+			attribute.String("event.type", record.EventType),
+		}
+		if record.RequestID != "" {
+			attrs = append(attrs, attribute.String("request_id", record.RequestID))
+		}
+
+		publishCtx, pubSpan := tracer.Start(
+			rowCtx,
+			record.EventType+" publish",
+			trace.WithSpanKind(trace.SpanKindProducer),
+			trace.WithLinks(trace.Link{SpanContext: drainSpan.SpanContext()}),
+			trace.WithAttributes(attrs...),
+		)
+
+		err := drainer.publisher.Publish(publishCtx, record.EventType, record.Payload, WithEventID(record.EventID), WithOccurredAt(record.OccurredAt))
+		if err != nil {
+			pubSpan.RecordError(err)
+			pubSpan.SetStatus(codes.Error, err.Error())
+			pubSpan.End()
+			drainer.logger.WarnContext(publishCtx, "publish outbox event", "event_id", record.EventID, "event_type", record.EventType, "error", err)
 			result.Failed++
 			continue
 		}
-		if err := batch.MarkPublished(ctx, record.ID); err != nil {
-			drainer.logger.WarnContext(ctx, "mark outbox event published", "event_id", record.EventID, "error", err)
+		pubSpan.End()
+
+		if err := batch.MarkPublished(drainCtx, record.ID); err != nil {
+			drainSpan.RecordError(err)
+			drainSpan.SetStatus(codes.Error, err.Error())
+			drainer.logger.WarnContext(drainCtx, "mark outbox event published", "event_id", record.EventID, "error", err)
 			result.Err = fmt.Errorf("mark outbox event published: %w", err)
 			return result
 		}
 		result.Published++
 	}
-	if err := batch.Commit(ctx); err != nil {
-		drainer.logger.WarnContext(ctx, "commit outbox drain transaction", "error", err)
+	if err := batch.Commit(drainCtx); err != nil {
+		drainSpan.RecordError(err)
+		drainSpan.SetStatus(codes.Error, err.Error())
+		drainer.logger.WarnContext(drainCtx, "commit outbox drain transaction", "error", err)
 		result.Err = fmt.Errorf("commit outbox drain transaction: %w", err)
 		return result
 	}

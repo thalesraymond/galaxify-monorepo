@@ -11,7 +11,7 @@ import (
 
 const (
 	listPendingOutboxSQL = `
-SELECT id, event_id, event_type, payload, request_id, created_at
+SELECT id, event_id, event_type, payload, request_id, created_at, traceparent, tracestate
 FROM outbox
 WHERE status = 'PENDING'
 ORDER BY created_at ASC
@@ -25,12 +25,14 @@ WHERE id = $1`
 )
 
 type pgOutboxRow struct {
-	ID        int64
-	EventID   pgtype.UUID
-	EventType string
-	Payload   []byte
-	RequestID pgtype.Text
-	CreatedAt pgtype.Timestamptz
+	ID          int64
+	EventID     pgtype.UUID
+	EventType   string
+	Payload     []byte
+	RequestID   pgtype.Text
+	CreatedAt   pgtype.Timestamptz
+	Traceparent pgtype.Text
+	Tracestate  pgtype.Text
 }
 
 type pgOutboxQueries struct {
@@ -47,7 +49,7 @@ func (q *pgOutboxQueries) ListPendingOutbox(ctx context.Context, limit int32) ([
 	var items []pgOutboxRow
 	for rows.Next() {
 		var row pgOutboxRow
-		if err := rows.Scan(&row.ID, &row.EventID, &row.EventType, &row.Payload, &row.RequestID, &row.CreatedAt); err != nil {
+		if err := rows.Scan(&row.ID, &row.EventID, &row.EventType, &row.Payload, &row.RequestID, &row.CreatedAt, &row.Traceparent, &row.Tracestate); err != nil {
 			return nil, err
 		}
 		items = append(items, row)
@@ -67,6 +69,7 @@ func (q *pgOutboxQueries) MarkOutboxPublished(ctx context.Context, id int64) err
 // Every publishing service database (User, Daily, Ship, Expedition) shares this outbox schema.
 func NewPgBatch(tx pgx.Tx) events.OutboxBatch {
 	return events.NewOutboxBatch(tx, &pgOutboxQueries{tx: tx}, func(row pgOutboxRow) events.OutboxRecord {
-		return events.NewOutboxRecord(row.ID, row.EventID, row.EventType, row.Payload, row.RequestID.String, row.CreatedAt.Time)
+		return events.NewOutboxRecord(row.ID, row.EventID, row.EventType, row.Payload, row.RequestID.String, row.CreatedAt.Time).
+			WithTrace(row.Traceparent.String, row.Tracestate.String)
 	})
 }

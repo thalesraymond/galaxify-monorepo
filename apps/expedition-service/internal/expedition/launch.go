@@ -15,6 +15,7 @@ import (
 
 	"github.com/thalesraymond/galaxify-monorepo/apps/expedition-service/internal/database"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 const (
@@ -172,9 +173,12 @@ func (manager *manager) Launch(ctx context.Context, userID uuid.UUID, input Laun
 	if err != nil {
 		return Record{}, fmt.Errorf("marshal expedition launched event: %w", err)
 	}
+	traceparent, tracestate := telemetry.InjectTraceContext(ctx)
 	if err := store.InsertOutbox(ctx, database.InsertOutboxParams{
 		EventID: pgUUID(uuid.New()), EventType: EventTypeLaunched, Payload: payload,
-		RequestID: pgtype.Text{String: input.RequestID, Valid: input.RequestID != ""},
+		RequestID:   pgtype.Text{String: input.RequestID, Valid: input.RequestID != ""},
+		Traceparent: pgtype.Text{String: traceparent, Valid: traceparent != ""},
+		Tracestate:  pgtype.Text{String: tracestate, Valid: tracestate != ""},
 	}); err != nil {
 		return Record{}, fmt.Errorf("insert expedition launched outbox event: %w", err)
 	}

@@ -232,8 +232,8 @@ func assertStagedShipStatus(t *testing.T, tx *shipMutationTx, expectedUserID str
 		t.Fatalf("outbox insert calls = %d, want 1", len(outboxCalls))
 	}
 	call := outboxCalls[0]
-	if len(call.args) != 4 {
-		t.Fatalf("outbox insert args = %d, want 4", len(call.args))
+	if len(call.args) != 6 {
+		t.Fatalf("outbox insert args = %d, want 6", len(call.args))
 	}
 	if eventType, _ := call.args[1].(string); eventType != "ship.status_updated" {
 		t.Fatalf("event type = %v, want ship.status_updated", call.args[1])

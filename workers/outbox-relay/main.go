@@ -7,17 +7,20 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/rabbitmq"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 	"github.com/thalesraymond/galaxify-monorepo/workers/outbox-relay/internal/relay"
 )
 
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	logger := slog.New(sharedhttp.NewSlogHandler(slog.NewTextHandler(os.Stderr, nil)))
 
 	if err := run(logger); err != nil {
 		logger.Error("outbox-relay failed", "error", err)
@@ -35,6 +38,18 @@ func run(logger *slog.Logger) error {
 
 	budgetCtx, budgetCancel := context.WithTimeout(context.Background(), cfg.ExecutionBudget)
 	defer budgetCancel()
+
+	shutdownTelemetry, err := telemetry.Setup(budgetCtx, "outbox-relay", telemetry.WithLogger(logger))
+	if err != nil {
+		return fmt.Errorf("setup telemetry: %w", err)
+	}
+	defer func() {
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer flushCancel()
+		if err := shutdownTelemetry(flushCtx); err != nil {
+			logger.Warn("shutdown telemetry", "error", err)
+		}
+	}()
 
 	// On SIGTERM, loopCtx cancels immediately so no new batches are claimed,
 	// while in-flight work remains bounded by budgetCtx.
