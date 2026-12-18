@@ -13,3 +13,6 @@ FOR UPDATE SKIP LOCKED;
 UPDATE outbox
 SET status = 'PUBLISHED', published_at = now()
 WHERE id = $1;
+
+-- name: CountPendingOutbox :one
+SELECT COUNT(*)::bigint FROM outbox WHERE status = 'PENDING';

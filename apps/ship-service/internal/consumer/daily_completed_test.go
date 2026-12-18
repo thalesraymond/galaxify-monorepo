@@ -27,6 +27,7 @@ type fakeShipState struct {
 	materialsBalance int32
 	level            int32
 	updatedAt        pgtype.Timestamptz
+	revision         int64
 }
 
 func (r fakeRow) Scan(dest ...any) error {
@@ -38,6 +39,7 @@ func (r fakeRow) Scan(dest ...any) error {
 	*(dest[2].(*int32)) = r.ship.materialsBalance
 	*(dest[3].(*int32)) = r.ship.level
 	*(dest[4].(*pgtype.Timestamptz)) = r.ship.updatedAt
+	*(dest[5].(*int64)) = r.ship.revision
 	return nil
 }
 
@@ -245,10 +247,11 @@ func assertStagedShipStatus(t *testing.T, tx *shipMutationTx, expectedUserID str
 		t.Fatalf("decode outbox payload: %v", err)
 	}
 	expected := events.ShipStatusUpdated{
-		Version:          1,
+		Version:          events.ShipStatusUpdatedVersion2,
 		UserID:           expectedUserID,
 		HullHealth:       expectedHull,
 		MaterialsBalance: expectedMaterials,
+		Revision:         tx.row.ship.revision,
 	}
 	if payload != expected {
 		t.Fatalf("payload = %+v, want %+v", payload, expected)
