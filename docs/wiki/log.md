@@ -216,6 +216,22 @@ is #347, DLQ/replay #336, metrics #338.
 
 Implemented [ADR-0016](../adr/0016-scheduled-outbox-relay.md) in `pkg/events` (`DrainResult` / `DrainBatch`), `workers/outbox-relay` (bounded 50-row batches, 20-batch cap, 45s budget, 3 consecutive failure limit with 1s/2s full-jitter backoff, SIGTERM handling, and PostgreSQL integration test), `deploy/aca/jobs/outbox-relay-{user,daily,ship,expedition}.yaml`, and local 60s orchestration in `scripts/dev.mjs`.
 
+## [2026-12-17] specify | Approved (not implemented) Safe Orbit, streak, and consistency contract for #329
+
+[ADR-0022](../adr/0022-safe-orbit-streaks-and-consistency.md) and
+[`docs/specs/daily-service.md`](../specs/daily-service.md) record the approved
+contract for Safe Orbit, streaks, and consistency: account-wide half-open
+instant pause intervals `[starts_at, ends_at)` (1-hour minimum, optional
+`ends_at`, no retroactivity), `DailyHistory.status = 'SKIPPED'` with
+occurrence-time (`due_date`) evaluation in `workers/daily-cron` and source-side
+suppression of `daily.missed`, per-Daily streaks in the Daily's persisted
+`time_zone` (`SKIPPED` freezes, `MISSED` resets), and read-time consistency
+`completed / (completed + missed)` per-Daily and per-Player over rolling 7- and
+30-day windows (browser-detected reporting timezone, deleted Dailies included in
+per-Player aggregates). Verified `CONTEXT.md` glossary entries (`Safe Orbit`,
+`Streak`, `Consistency`) match the specification. Approved contract, not
+implemented; downstream implementation is tracked in #341, #350, and #351.
+
 ## [2026-12-17] specify | Approved (not implemented) Ship progression and zero-hull recovery for #330
 
 [ADR-0023](../adr/0023-ship-progression-and-zero-hull-recovery.md) records the

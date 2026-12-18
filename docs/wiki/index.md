@@ -35,6 +35,14 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
   (#342), and zero-hull recovery (`EXPEDITION_HULL_ZERO` pre-check blocker,
   Dailies/repairs/upgrades allowed at `0` hull); approved contract, not
   implemented.
+- [Safe Orbit, streaks, and consistency (ADR-0022)](../adr/0022-safe-orbit-streaks-and-consistency.md) —
+  On 2026-12-17, #329 approved account-wide Safe Orbit pause intervals
+  (`[starts_at, ends_at)`, `SKIPPED` history outcome, no `daily.missed`
+  emission, 1-hour minimum, no retroactivity), per-Daily streaks (`SKIPPED`
+  transparent), and read-time consistency (`completed / (completed + missed)`
+  over rolling 7- and 30-day windows); approved contract, not implemented. The
+  Phase 1 baseline without pauses, streaks, or consistency remains in effect
+  until #341, #350, and #351 ship.
 - [Scheduled outbox relay (ADR-0016)](../adr/0016-scheduled-outbox-relay.md) —
   On 2026-11-16, #322 approved four per-database ACA scheduled Jobs draining
   each service outbox every minute through the shared drainer seam, with

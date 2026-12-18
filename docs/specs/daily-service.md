@@ -94,3 +94,73 @@ shared `pkg/events.OutboxDrainer` (see cross-cutting §6 and ADR-0004).
 - Partial-completion rules.
 - Streaks/achievements.
 - Push notifications.
+
+## Safe Orbit, Streaks, and Consistency (Approved Contract, Not Implemented)
+
+**Status:** Approved contract, not implemented. Source: [#329](https://github.com/thalesraymond/galaxify-monorepo/issues/329) and [ADR-0022](../adr/0022-safe-orbit-streaks-and-consistency.md). The Phase 1 baseline above remains the delivered behavior until downstream implementation tickets (`#341`, `#350`, `#351`) ship.
+
+### 1. Safe Orbit (Account-Wide Pause)
+
+- **Scope:** Safe Orbit is account-wide (per-Player, keyed by `user_id`), never per-Daily.
+- **Interval Entity:** `SafeOrbit` `{ id, user_id, starts_at, ends_at | null }`, where `starts_at` and `ends_at` are UTC instants (RFC3339).
+- **Eligibility Window:** `[starts_at, ends_at)` is a half-open instant interval (`starts_at <= due_date < ends_at`, or `starts_at <= due_date` when `ends_at` is `null`). Partial-day pauses are allowed; eligibility is determined per occurrence by whether its `due_date` falls in `[starts_at, ends_at)`.
+- **No Retroactivity:** `starts_at` is set to activation time (`now()`). Historical `daily_history` rows are immutable; an existing `MISSED` row is never rewritten to `SKIPPED`.
+- **Duration & Abuse Boundaries:**
+  - Minimum duration: **1 hour**.
+  - No maximum duration, no cooldown between pauses, and no yearly cap.
+  - `ends_at` is optional at activation: omitting it (`null`) leaves Safe Orbit open until manual exit. A scheduled `ends_at` expires naturally when `now() >= ends_at` and requires no catch-up sweep.
+- **Outcome & Cross-Service Contract:**
+  - `DailyHistory.status` extends `[COMPLETED|MISSED]` with **`SKIPPED`**.
+  - During Safe Orbit, overdue `PENDING` occurrences whose `due_date` falls in `[starts_at, ends_at)` resolve to `DailyHistory.status = 'SKIPPED'` instead of `MISSED`. No `daily.missed` outbox event is emitted and no hull damage occurs.
+  - Completing a Daily during Safe Orbit remains allowed: `POST /dailies/{id}/complete` records `COMPLETED`, emits `daily.completed`, rewards materials, and counts toward streaks and consistency. Pausing only forgives misses; it never grants rewards.
+  - `daily-service` owns Safe Orbit intervals and endpoints. `ship-service` requires no contract change; it simply observes fewer `daily.missed` events because `workers/daily-cron` suppresses `daily.missed` at the source.
+
+### 2. Worker Downtime, Mid-Pause Edits, and DST
+
+- **Worker Downtime (Occurrence-Time Evaluation):** `workers/daily-cron` judges each overdue occurrence against stored Safe Orbit intervals **as of its `due_date`**, not sweep time (`now()`). Consequently, a single late sweep after worker downtime may write a mix of `MISSED` and `SKIPPED` rows for the same Daily depending on which `due_date` instants fell inside `[starts_at, ends_at)` and which fell outside.
+- **Mid-Pause Edits:** Editing a Daily's `time_zone` or deadline (`PATCH /dailies/{id}`) affects only occurrences due after the edit; no retroactive adjustment is applied to past occurrences or history.
+- **DST Handling:** Existing `daily-service` DST rules apply unchanged: an ambiguous fall-back wall time selects its first occurrence, and a nonexistent spring-forward wall time advances to the first valid local instant after it. Because `due_date`, `starts_at`, and `ends_at` are compared as UTC instants, Safe Orbit boundary evaluation has no DST ambiguity.
+
+### 3. Streak Calculation Rules
+
+- **Scope & Timezone:** Streaks are **per-Daily** (never per-Player), judged in each Daily's persisted IANA `time_zone`.
+- **Informational Only:** Streaks are informational in the first release and have no material reward or hull effects.
+- **Read-Time Derivation:** Streaks are computed on read from `daily_history` via bounded indexed queries—there are no cached or persisted counters. `PENDING` (unresolved) occurrences never enter streak calculations.
+- **Backward Walk Rule:** Walking `daily_history` for a Daily in reverse chronological order (`due_date DESC`) from its latest resolved occurrence:
+  - `COMPLETED` increments the current streak by `1` and continues.
+  - `SKIPPED` is transparent (freezes the streak: neither increments nor breaks) and continues.
+  - `MISSED` terminates the streak (resets current streak to `0` if latest, or stops the backward count).
+- **Deleted Dailies:** A deleted Daily has no active current streak and produces no new occurrences, while its `best_streak` remains viewable from `daily_history`.
+
+### 4. Consistency Calculation Rules
+
+- **Formula:** `completed / (completed + missed)` over resolved occurrences (`COMPLETED` and `MISSED`) within the evaluation window.
+  - `SKIPPED` and `PENDING` occurrences are excluded from both numerator and denominator.
+  - When `completed + missed == 0` (e.g., all occurrences in the window were `SKIPPED` or none exist), consistency is undefined (`null`), not `0` or `1`.
+- **Scope & Windows:** Reported **per-Daily** and aggregated **per-Player** over rolling **7-day** and **30-day** windows.
+- **Informational Only & Read-Time Derivation:** Consistency is informational only (no material or hull effects) and is computed on read from `daily_history` (no cached counters).
+- **Reporting Timezone:** Individual occurrences are judged in each Daily's persisted `time_zone`. Player-facing rolling summaries use the browser-detected IANA timezone at read time; no new persisted user timezone setting is introduced.
+- **Deleted Dailies:** Historical `daily_history` rows for deleted Dailies still count in per-Player rolling consistency aggregates.
+
+### 5. Worked Examples
+
+1. **Streak with a pause in the middle:**
+   A Daily due at `23:59:59` (`America/New_York`) has resolved history: Mon `COMPLETED`, Tue `COMPLETED`, Wed `SKIPPED` (Safe Orbit), Thu `SKIPPED` (Safe Orbit), Fri `COMPLETED`. Walking backward from Fri: Fri (`+1`), Thu (`SKIPPED`, freeze), Wed (`SKIPPED`, freeze), Tue (`+1`), Mon (`+1`) → **current streak = 3**. If Sat is then `MISSED`, walking backward from Sat stops immediately → **current streak = 0** (`best_streak = 3`).
+2. **Late worker sweep spanning a pause boundary:**
+   Safe Orbit is active for `[2026-12-10T08:00:00Z, 2026-12-12T08:00:00Z)`. `workers/daily-cron` experiences downtime and sweeps at `2026-12-12T12:00:00Z`. An occurrence with `due_date = 2026-12-10T23:59:59Z` satisfies `starts_at <= due_date < ends_at` → written as `SKIPPED` with no `daily.missed` event. An earlier occurrence with `due_date = 2026-12-09T23:59:59Z` or a later occurrence with `due_date = 2026-12-12T08:00:00Z` (note half-open `ends_at`) falls outside the interval → written as `MISSED` with `daily.missed`. One late sweep produces both `SKIPPED` and `MISSED` rows based on each occurrence's `due_date`.
+3. **DST edge cases (spring-forward and fall-back):**
+   A Daily in `America/New_York` has a `02:30` local deadline. On spring-forward day, `02:30` does not exist, so `due_date` advances to the first valid local instant after it (`03:00 EDT` = `07:00:00Z`). On fall-back day, `01:30` is ambiguous, so `due_date` selects its first occurrence (`01:30 EDT` = `05:30:00Z`). If Safe Orbit ends at `2026-11-01T06:00:00Z`, the fall-back `01:30 EDT` (`05:30:00Z`) occurrence is `< ends_at` and is `SKIPPED`, whereas an occurrence resolved to `06:30:00Z` is `>= ends_at` and is `MISSED`.
+4. **Completing a Daily during Safe Orbit:**
+   While Safe Orbit is active, the Player completes an active `PENDING` Daily via `POST /dailies/{id}/complete` before its `due_date`. The service records `DailyHistory.status = 'COMPLETED'`, emits `daily.completed`, awards materials, increments the Daily's streak, and includes the occurrence in both numerator and denominator of consistency.
+5. **Deleted Daily in per-Player aggregates:**
+   A Player deletes a Daily that had 4 `COMPLETED` and 1 `MISSED` occurrences in the last 7 days, while another active Daily had 5 `COMPLETED` and 0 `MISSED`. For the deleted Daily: current streak is no longer active (`null`), `best_streak` (e.g. `4`) remains viewable, and no new occurrences are generated. For the Player's 7-day consistency: `(4 + 5) / (4 + 1 + 5 + 0) = 9 / 10` (`0.90`).
+
+### 6. Explicit Non-Goals
+
+- Per-Daily pauses (Safe Orbit is account-wide only).
+- Retroactive pauses (backdating `starts_at` or rewriting `MISSED` history rows to `SKIPPED`).
+- Streaks or consistency affecting Ship materials, hull condition, or Expedition outcomes.
+- Cached or persisted streak/consistency counters.
+- Tighter abuse limits (maximum duration, cooldowns, or yearly pause caps beyond the 1-hour minimum).
+- Leaderboard-scale or cross-Player aggregates.
+- A new persisted user-level reporting timezone setting.
