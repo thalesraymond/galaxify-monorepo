@@ -6,6 +6,8 @@ const user = {
   id: '0f8fad5b-d9cb-469f-a165-70867728950e',
   email: 'captain@example.com',
   username: 'captain',
+  email_verified: false,
+  email_verified_at: null,
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 }

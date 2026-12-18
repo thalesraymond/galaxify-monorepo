@@ -46,6 +46,11 @@ export type UserResponse = {
     id: string;
     email: string;
     username: string;
+    email_verified: boolean;
+    /**
+     * RFC3339 timestamp when verified, or null when unverified.
+     */
+    email_verified_at: string | null;
     /**
      * RFC3339 timestamp.
      */
@@ -54,6 +59,18 @@ export type UserResponse = {
      * RFC3339 timestamp.
      */
     updated_at: string;
+};
+
+export type ResendEmailVerificationResponse = {
+    status: 'sent';
+};
+
+export type ConfirmEmailVerificationRequest = {
+    token: string;
+};
+
+export type ConfirmEmailVerificationResponse = {
+    email_verified: boolean;
 };
 
 export type AuthSessionResponse = {
@@ -165,6 +182,10 @@ export type UserSignupErrors = {
      * Request validation failed. `details.field_errors` is populated; the malformed-JSON field is `body`.
      */
     422: ErrorResponse;
+    /**
+     * Too many requests. Codes: USER_RATE_LIMITED, USER_VERIFICATION_RATE_LIMITED.
+     */
+    429: ErrorResponse;
     /**
      * Unexpected server error. Code INTERNAL_ERROR.
      */
@@ -320,6 +341,63 @@ export type UserLogoutResponses = {
 };
 
 export type UserLogoutResponse = UserLogoutResponses[keyof UserLogoutResponses];
+
+export type UserConfirmEmailVerificationData = {
+    body: ConfirmEmailVerificationRequest;
+    headers?: {
+        /**
+         * Optional client-supplied correlation ID. When absent the middleware
+         * generates a UUID v4. Echoed back on the response.
+         *
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/auth/email-verification/confirm';
+};
+
+export type UserConfirmEmailVerificationErrors = {
+    /**
+     * Verification token is invalid, revoked, or bound to a different email. Code USER_VERIFICATION_TOKEN_INVALID.
+     */
+    400: ErrorResponse;
+    /**
+     * Verification token was already consumed. Code USER_VERIFICATION_TOKEN_REUSED.
+     */
+    409: ErrorResponse;
+    /**
+     * Verification token has expired. Code USER_VERIFICATION_TOKEN_EXPIRED.
+     */
+    410: ErrorResponse;
+    /**
+     * Request validation failed. `details.field_errors` is populated; the malformed-JSON field is `body`.
+     */
+    422: ErrorResponse;
+    /**
+     * Too many requests. Codes: USER_RATE_LIMITED, USER_VERIFICATION_RATE_LIMITED.
+     */
+    429: ErrorResponse;
+    /**
+     * Unexpected server error. Code INTERNAL_ERROR.
+     */
+    500: ErrorResponse;
+    /**
+     * Any error not covered by a more specific response.
+     */
+    default: ErrorResponse;
+};
+
+export type UserConfirmEmailVerificationError = UserConfirmEmailVerificationErrors[keyof UserConfirmEmailVerificationErrors];
+
+export type UserConfirmEmailVerificationResponses = {
+    /**
+     * Email ownership verified.
+     */
+    200: ConfirmEmailVerificationResponse;
+};
+
+export type UserConfirmEmailVerificationResponse = UserConfirmEmailVerificationResponses[keyof UserConfirmEmailVerificationResponses];
 
 export type UserJwksData = {
     body?: never;
@@ -484,3 +562,56 @@ export type UserUpdateMeResponses = {
 };
 
 export type UserUpdateMeResponse = UserUpdateMeResponses[keyof UserUpdateMeResponses];
+
+export type UserResendEmailVerificationData = {
+    body?: never;
+    headers?: {
+        /**
+         * Optional client-supplied correlation ID. When absent the middleware
+         * generates a UUID v4. Echoed back on the response.
+         *
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/users/me/email-verification';
+};
+
+export type UserResendEmailVerificationErrors = {
+    /**
+     * The request is not authenticated. Codes: AUTH_MISSING_HEADER, AUTH_INVALID_TOKEN, AUTH_MISSING_KID, AUTH_UNKNOWN_KID, USER_INVALID_CREDENTIALS.
+     */
+    401: ErrorResponse;
+    /**
+     * Too many requests. Codes: USER_RATE_LIMITED, USER_VERIFICATION_RATE_LIMITED.
+     */
+    429: ErrorResponse;
+    /**
+     * Unexpected server error. Code INTERNAL_ERROR.
+     */
+    500: ErrorResponse;
+    /**
+     * Email delivery provider is temporarily unavailable. Code USER_EMAIL_DELIVERY_UNAVAILABLE.
+     */
+    503: ErrorResponse;
+    /**
+     * Any error not covered by a more specific response.
+     */
+    default: ErrorResponse;
+};
+
+export type UserResendEmailVerificationError = UserResendEmailVerificationErrors[keyof UserResendEmailVerificationErrors];
+
+export type UserResendEmailVerificationResponses = {
+    /**
+     * Verification email queued for delivery.
+     */
+    202: ResendEmailVerificationResponse;
+    /**
+     * Email is already verified.
+     */
+    204: void;
+};
+
+export type UserResendEmailVerificationResponse = UserResendEmailVerificationResponses[keyof UserResendEmailVerificationResponses];
