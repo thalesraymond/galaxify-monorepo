@@ -177,16 +177,21 @@ func validateSignupRequest(req signupRequest) (signupInput, map[string]string) {
 		fieldErrors["username"] = "username must be 3-30 characters and contain only letters, numbers, underscores, and hyphens"
 	}
 
-	// Max password length check prevents CPU/memory exhaustion DoS during Argon2id hashing.
-	if input.Password == "" {
-		fieldErrors["password"] = "password is required"
-	} else if len(input.Password) < 8 {
-		fieldErrors["password"] = "password must be at least 8 characters"
-	} else if len(input.Password) > 128 {
-		fieldErrors["password"] = "password must be at most 128 characters"
-	}
+	validatePasswordField("password", input.Password, fieldErrors)
 
 	return input, fieldErrors
+}
+
+// validatePasswordField applies the shared signup password policy to the named field.
+func validatePasswordField(fieldName, password string, fieldErrors map[string]string) {
+	// Max password length check prevents CPU/memory exhaustion DoS during Argon2id hashing.
+	if password == "" {
+		fieldErrors[fieldName] = fieldName + " is required"
+	} else if len(password) < 8 {
+		fieldErrors[fieldName] = fieldName + " must be at least 8 characters"
+	} else if len(password) > 128 {
+		fieldErrors[fieldName] = fieldName + " must be at most 128 characters"
+	}
 }
 
 func (h *RegistrationHandler) handleInsertUserError(w http.ResponseWriter, r *http.Request, err error) {
