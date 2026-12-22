@@ -147,6 +147,16 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
 
 ## Subsystems
 
+- [Player Account lifecycle (`user-service`)](../../apps/user-service/internal/account/manager.go) —
+  On 2026-12-21, #397 deepened Player Account lifecycle operations (`Get`,
+  `Register`, `UpdateUsername`, `Delete`) behind `account.Manager` with
+  standard Go types, sentinel errors (`ErrNotFound`, `ErrEmailTaken`,
+  `ErrUsernameTaken`, `ErrInvalidCredentials`), Argon2id hashing/verification,
+  unique-constraint translation, and transactional `user.created`/`user.deleted`
+  outbox staging with request-ID and W3C trace propagation. Registration and
+  `/users/me` handlers depend on narrow handler-owned interfaces
+  (`AccountRegistrar`, `AccountService`); `session` and `verification`
+  boundaries remained unchanged.
 - [Downstream reconciliation](subsystems/downstream-reconciliation.md) —
   On 2026-11-01, navigation pointers mapped the coordinator, public hook, and
   the Daily, repair, launch, and reward adapters through the reviewed SHA. On

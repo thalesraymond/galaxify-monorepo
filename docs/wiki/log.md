@@ -372,3 +372,14 @@ errors, and non-transient SQLSTATEs fail closed to DLX). Goal completion, reward
 staging, `fleet.goal_resolved`/`fleet.reward_granted` events, and expiry sweep
 remain deferred to #354; HTTP handlers, OpenAPI, and frontend UI remain
 deferred to #357.
+
+## [2026-12-21] refactor | Deepen Player Account lifecycle in user-service (#397)
+
+Introduced `apps/user-service/internal/account` (`Manager`, `Account`,
+`RegisterInput`, sentinel errors `ErrNotFound`/`ErrEmailTaken`/`ErrUsernameTaken`/`ErrInvalidCredentials`,
+and transactional `user.created`/`user.deleted` outbox staging with request-ID
+and W3C trace propagation). Refactored `RegistrationHandler` and `MeHandler`
+to depend on narrow handler-owned interfaces (`AccountRegistrar`,
+`AccountService`) without SQL/tx/`pgx`/`pgconn` leaks while preserving
+`session` and `verification` boundaries, HTTP responses, error codes, and
+OpenAPI conformance. Added **Player Account** to `CONTEXT.md`.
