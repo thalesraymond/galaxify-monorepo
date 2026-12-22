@@ -60,6 +60,15 @@ type ProcessedEvent struct {
 	ProcessedAt pgtype.Timestamptz
 }
 
+type SafeOrbitInterval struct {
+	ID        pgtype.UUID
+	UserID    pgtype.UUID
+	StartsAt  pgtype.Timestamptz
+	EndsAt    pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+}
+
 type TestTable struct {
 	ID   int64
 	Name string

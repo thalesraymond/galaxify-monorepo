@@ -451,3 +451,244 @@ func TestWorkerTickDueDateCalendar(t *testing.T) {
 		}
 	}
 }
+
+func seedSafeOrbit(t *testing.T, pool *pgxpool.Pool, userID string, startsAt time.Time, endsAt *time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO safe_orbit_intervals (user_id, starts_at, ends_at) VALUES ($1, $2, $3)`,
+		userID, startsAt, endsAt); err != nil {
+		t.Fatalf("seed safe orbit: %v", err)
+	}
+}
+
+func seedDailyOnly(t *testing.T, pool *pgxpool.Pool, id, userID, status, tz string, due time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO dailies (id, user_id, title, description, difficulty, due_date, time_zone, status)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		id, userID, "integration daily", "seeded row", "EASY", due, tz, status); err != nil {
+		t.Fatalf("seed daily: %v", err)
+	}
+}
+
+func assertPendingSkipOutcome(t *testing.T, pool *pgxpool.Pool, dailyID, userID, tz string, origDue, now, wantNextDue time.Time) {
+	t.Helper()
+	row := getDaily(t, pool, dailyID)
+	if row.Status != "PENDING" {
+		t.Fatalf("daily status = %s, want PENDING", row.Status)
+	}
+	if !row.DueDate.After(now) || !row.DueDate.Equal(wantNextDue) {
+		t.Fatalf("daily due_date = %s, want %s (> %s)", row.DueDate, wantNextDue, now)
+	}
+	history := getHistory(t, pool, dailyID)
+	if len(history) != 1 {
+		t.Fatalf("daily_history rows = %d, want 1", len(history))
+	}
+	h := history[0]
+	if h.Status != "SKIPPED" || h.UserID != userID || !h.DueDate.Equal(origDue) || h.TimeZone != tz {
+		t.Fatalf("unexpected skipped history row: %+v", h)
+	}
+	if h.CompletedAt != nil || h.MissedAt != nil {
+		t.Fatalf("skipped history timestamps = completed:%v missed:%v, want nil/nil", h.CompletedAt, h.MissedAt)
+	}
+	if n := countRows(t, pool, "SELECT COUNT(*) FROM outbox"); n != 0 {
+		t.Fatalf("outbox rows = %d, want 0 for SKIPPED", n)
+	}
+}
+
+func TestWorkerTickSafeOrbitBoundaries(t *testing.T) {
+	const (
+		userID  = "77777777-7777-7777-7777-777777777777"
+		dailyID = "88888888-8888-8888-8888-888888888888"
+	)
+	startsAt := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	endsAt := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name     string
+		due      time.Time
+		endsAt   *time.Time
+		wantSkip bool
+		wantNext time.Time
+	}{
+		{
+			name:     "exact starts_at is skipped half-open lower bound inclusive",
+			due:      startsAt,
+			endsAt:   &endsAt,
+			wantSkip: true,
+			wantNext: time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC),
+		},
+		{
+			name:     "exact ends_at is missed half-open upper bound exclusive",
+			due:      endsAt,
+			endsAt:   &endsAt,
+			wantSkip: false,
+			wantNext: time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC),
+		},
+		{
+			name:     "open-ended interval skips overdue occurrence",
+			due:      time.Date(2026, 12, 11, 23, 59, 59, 0, time.UTC),
+			endsAt:   nil,
+			wantSkip: true,
+			wantNext: time.Date(2026, 12, 12, 23, 59, 59, 0, time.UTC),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := pgtest.New(t, serviceSchemaDir)
+			seedDaily(t, pool, dailyID, userID, "PENDING", "UTC", tc.due)
+			seedSafeOrbit(t, pool, userID, startsAt, tc.endsAt)
+
+			worker := NewMissedDailyWorker(NewPgStore(pool), noopDrainer{},
+				WithLogger(newSilentLogger()), WithClock(func() time.Time { return now }))
+			mustTick(t, worker)
+
+			if tc.wantSkip {
+				assertPendingSkipOutcome(t, pool, dailyID, userID, "UTC", tc.due, now, tc.wantNext)
+			} else {
+				assertPendingMissOutcome(t, pool, dailyID, userID, "UTC", tc.due, now, tc.wantNext)
+			}
+
+			// Idempotent re-tick produces no extra history or outbox rows.
+			mustTick(t, worker)
+			if tc.wantSkip {
+				assertPendingSkipOutcome(t, pool, dailyID, userID, "UTC", tc.due, now, tc.wantNext)
+			} else {
+				assertPendingMissOutcome(t, pool, dailyID, userID, "UTC", tc.due, now, tc.wantNext)
+			}
+		})
+	}
+}
+
+func TestWorkerTickSafeOrbitLateSweepMixedOutcomes(t *testing.T) {
+	const (
+		userID        = "99999999-9999-9999-9999-999999999999"
+		beforeDailyID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"
+		insideDailyID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2"
+		afterDailyID  = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3"
+	)
+	startsAt := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	endsAt := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	beforeDue := time.Date(2026, 12, 9, 23, 59, 59, 0, time.UTC)
+	insideDue := time.Date(2026, 12, 10, 23, 59, 59, 0, time.UTC)
+	afterDue := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+
+	pool := pgtest.New(t, serviceSchemaDir)
+	seedDaily(t, pool, beforeDailyID, userID, "PENDING", "UTC", beforeDue)
+	seedDailyOnly(t, pool, insideDailyID, userID, "PENDING", "UTC", insideDue)
+	seedDailyOnly(t, pool, afterDailyID, userID, "PENDING", "UTC", afterDue)
+	seedSafeOrbit(t, pool, userID, startsAt, &endsAt)
+
+	worker := NewMissedDailyWorker(NewPgStore(pool), noopDrainer{},
+		WithLogger(newSilentLogger()), WithClock(func() time.Time { return now }))
+	mustTick(t, worker)
+
+	// One late sweep produces mixed SKIPPED/MISSED rows based on each due_date.
+	if h := getHistory(t, pool, beforeDailyID); len(h) != 1 || h[0].Status != "MISSED" || h[0].MissedAt == nil {
+		t.Fatalf("before daily history = %+v, want 1 MISSED", h)
+	}
+	if h := getHistory(t, pool, insideDailyID); len(h) != 1 || h[0].Status != "SKIPPED" || h[0].MissedAt != nil || h[0].CompletedAt != nil {
+		t.Fatalf("inside daily history = %+v, want 1 SKIPPED with nil timestamps", h)
+	}
+	if h := getHistory(t, pool, afterDailyID); len(h) != 1 || h[0].Status != "MISSED" || h[0].MissedAt == nil {
+		t.Fatalf("after daily history = %+v, want 1 MISSED", h)
+	}
+
+	// All active rows snap past now without catch-up punishment.
+	for _, id := range []string{beforeDailyID, insideDailyID, afterDailyID} {
+		row := getDaily(t, pool, id)
+		if !row.DueDate.After(now) {
+			t.Errorf("daily %s due_date = %s, want after %s", id, row.DueDate, now)
+		}
+	}
+
+	// Exactly 2 daily.missed events (before + after), 0 for inside.
+	if n := countRows(t, pool, "SELECT COUNT(*) FROM outbox WHERE event_type = 'daily.missed'"); n != 2 {
+		t.Fatalf("daily.missed outbox rows = %d, want 2", n)
+	}
+
+	// Re-tick is idempotent.
+	mustTick(t, worker)
+	if n := countRows(t, pool, "SELECT COUNT(*) FROM daily_history"); n != 3 {
+		t.Fatalf("daily_history rows after re-tick = %d, want 3", n)
+	}
+	if n := countRows(t, pool, "SELECT COUNT(*) FROM outbox"); n != 2 {
+		t.Fatalf("outbox rows after re-tick = %d, want 2", n)
+	}
+}
+
+func TestWorkerTickSafeOrbitDSTBoundaries(t *testing.T) {
+	const (
+		userID  = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+		dailyID = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+	)
+
+	cases := []struct {
+		name     string
+		due      time.Time
+		startsAt time.Time
+		endsAt   time.Time
+		now      time.Time
+		wantSkip bool
+		wantNext time.Time
+	}{
+		{
+			name:     "fall back first occurrence 05:30Z before ends_at 06:00Z is skipped",
+			due:      time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC),
+			startsAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+			endsAt:   time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC),
+			now:      time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC),
+			wantSkip: true,
+			wantNext: time.Date(2026, 11, 2, 6, 30, 0, 0, time.UTC),
+		},
+		{
+			name:     "fall back second occurrence 06:30Z after ends_at 06:00Z is missed",
+			due:      time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC),
+			startsAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+			endsAt:   time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC),
+			now:      time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC),
+			wantSkip: false,
+			wantNext: time.Date(2026, 11, 2, 6, 30, 0, 0, time.UTC),
+		},
+		{
+			name:     "spring forward shifted instant 07:00Z inside pause is skipped",
+			due:      time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+			startsAt: time.Date(2026, 3, 8, 6, 0, 0, 0, time.UTC),
+			endsAt:   time.Date(2026, 3, 8, 7, 30, 0, 0, time.UTC),
+			now:      time.Date(2026, 3, 8, 8, 0, 0, 0, time.UTC),
+			wantSkip: true,
+			wantNext: time.Date(2026, 3, 9, 7, 0, 0, 0, time.UTC),
+		},
+		{
+			name:     "spring forward shifted instant 07:00Z at ends_at is missed",
+			due:      time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+			startsAt: time.Date(2026, 3, 8, 5, 0, 0, 0, time.UTC),
+			endsAt:   time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC),
+			now:      time.Date(2026, 3, 8, 8, 0, 0, 0, time.UTC),
+			wantSkip: false,
+			wantNext: time.Date(2026, 3, 9, 7, 0, 0, 0, time.UTC),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := pgtest.New(t, serviceSchemaDir)
+			seedDaily(t, pool, dailyID, userID, "PENDING", "America/New_York", tc.due)
+			seedSafeOrbit(t, pool, userID, tc.startsAt, &tc.endsAt)
+
+			worker := NewMissedDailyWorker(NewPgStore(pool), noopDrainer{},
+				WithLogger(newSilentLogger()), WithClock(func() time.Time { return tc.now }))
+			mustTick(t, worker)
+
+			if tc.wantSkip {
+				assertPendingSkipOutcome(t, pool, dailyID, userID, "America/New_York", tc.due, tc.now, tc.wantNext)
+			} else {
+				assertPendingMissOutcome(t, pool, dailyID, userID, "America/New_York", tc.due, tc.now, tc.wantNext)
+			}
+		})
+	}
+}

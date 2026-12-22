@@ -250,7 +250,7 @@ func (h *DailyHandler) ListDailies(w http.ResponseWriter, r *http.Request, userI
 
 	if status := q.Get("status"); status != "" {
 		s := daily.Status(status)
-		if !daily.IsValidStatus(s) {
+		if !daily.IsValidActiveStatus(s) {
 			sharedhttp.WriteValidationError(w, map[string]string{"status": "must be one of: PENDING, COMPLETED, MISSED"})
 			return
 		}
@@ -308,6 +308,14 @@ func (h *DailyHandler) ListDailyHistory(w http.ResponseWriter, r *http.Request, 
 	}
 
 	query := daily.HistoryQuery{Cursor: r.URL.Query().Get("cursor")}
+	if rawStatus := r.URL.Query().Get("status"); rawStatus != "" {
+		s := daily.Status(rawStatus)
+		if !daily.IsValidHistoryStatus(s) {
+			sharedhttp.WriteValidationError(w, map[string]string{"status": "must be one of: COMPLETED, MISSED, SKIPPED"})
+			return
+		}
+		query.Status = &s
+	}
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		limit, err := strconv.ParseInt(raw, 10, 32)
 		if err != nil || limit < 1 {
@@ -327,6 +335,10 @@ func (h *DailyHandler) ListDailyHistory(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		if errors.Is(err, daily.ErrInvalidHistoryCursor) {
 			sharedhttp.WriteValidationError(w, map[string]string{"cursor": "is invalid or expired"})
+			return
+		}
+		if errors.Is(err, daily.ErrInvalidHistoryStatus) {
+			sharedhttp.WriteValidationError(w, map[string]string{"status": "must be one of: COMPLETED, MISSED, SKIPPED"})
 			return
 		}
 		if errors.Is(err, daily.ErrPlayerNotReady) {

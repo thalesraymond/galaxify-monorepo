@@ -30,8 +30,10 @@ func pgUUID(id uuid.UUID) pgtype.UUID {
 
 type mockTx struct {
 	listPendingExpiredDailies   func(ctx context.Context, before time.Time, limit int32) ([]database.ListPendingExpiredDailiesRow, error)
+	isUserInSafeOrbitAt         func(ctx context.Context, userID pgtype.UUID, dueDate time.Time) (bool, error)
 	getDamageAmount             func(ctx context.Context, difficulty string) (int32, error)
 	rollOverPendingDaily        func(ctx context.Context, daily database.ListPendingExpiredDailiesRow, now time.Time) error
+	skipPendingDaily            func(ctx context.Context, daily database.ListPendingExpiredDailiesRow, now time.Time) error
 	listCompletedExpiredDailies func(ctx context.Context, before time.Time, limit int32) ([]database.ListCompletedExpiredDailiesRow, error)
 	resetCompletedDaily         func(ctx context.Context, daily database.ListCompletedExpiredDailiesRow, now time.Time) error
 	insertOutbox                func(ctx context.Context, arg database.InsertOutboxParams) error
@@ -42,6 +44,13 @@ func (m *mockTx) ListPendingExpiredDailies(ctx context.Context, before time.Time
 		return m.listPendingExpiredDailies(ctx, before, limit)
 	}
 	return nil, nil
+}
+
+func (m *mockTx) IsUserInSafeOrbitAt(ctx context.Context, userID pgtype.UUID, dueDate time.Time) (bool, error) {
+	if m.isUserInSafeOrbitAt != nil {
+		return m.isUserInSafeOrbitAt(ctx, userID, dueDate)
+	}
+	return false, nil
 }
 
 func (m *mockTx) GetDamageAmount(ctx context.Context, difficulty string) (int32, error) {
@@ -56,6 +65,13 @@ func (m *mockTx) RollOverPendingDaily(ctx context.Context, daily database.ListPe
 		return m.rollOverPendingDaily(ctx, daily, now)
 	}
 	return errors.New("unexpected RollOverPendingDaily call")
+}
+
+func (m *mockTx) SkipPendingDaily(ctx context.Context, daily database.ListPendingExpiredDailiesRow, now time.Time) error {
+	if m.skipPendingDaily != nil {
+		return m.skipPendingDaily(ctx, daily, now)
+	}
+	return errors.New("unexpected SkipPendingDaily call")
 }
 
 func (m *mockTx) ListCompletedExpiredDailies(ctx context.Context, before time.Time, limit int32) ([]database.ListCompletedExpiredDailiesRow, error) {
@@ -470,4 +486,186 @@ func TestWorkerTickResetCompletedDailyError(t *testing.T) {
 	if err := worker.Tick(context.Background()); err == nil {
 		t.Fatal("expected Tick to return error when ResetCompletedDaily fails")
 	}
+}
+
+func TestWorkerTickSafeOrbitSkipsDamageAndOutbox(t *testing.T) {
+	pausedDue := fixedNow.Add(-2 * time.Hour)
+	var (
+		checkedDue time.Time
+		skipCalls  int
+		markCalls  int
+	)
+
+	store := &mockStore{
+		withTx: func(ctx context.Context, fn func(Tx) error) error {
+			return fn(&mockTx{
+				listPendingExpiredDailies: func(ctx context.Context, before time.Time, limit int32) ([]database.ListPendingExpiredDailiesRow, error) {
+					markCalls++
+					if markCalls == 1 {
+						return []database.ListPendingExpiredDailiesRow{{
+							ID:         pgUUID(dailyID),
+							UserID:     pgUUID(userID),
+							Difficulty: "HARD",
+							DueDate:    pgtype.Timestamptz{Time: pausedDue, Valid: true},
+						}}, nil
+					}
+					return nil, nil
+				},
+				isUserInSafeOrbitAt: func(_ context.Context, uID pgtype.UUID, dueDate time.Time) (bool, error) {
+					if uID != pgUUID(userID) {
+						t.Errorf("userID = %v, want %v", uID, pgUUID(userID))
+					}
+					checkedDue = dueDate
+					return true, nil
+				},
+				skipPendingDaily: func(_ context.Context, daily database.ListPendingExpiredDailiesRow, now time.Time) error {
+					skipCalls++
+					if !now.Equal(fixedNow) {
+						t.Errorf("now = %v, want %v", now, fixedNow)
+					}
+					return nil
+				},
+			})
+		},
+	}
+	drainer := &mockDrainer{drain: func(_ context.Context, _ int32) {
+		t.Error("Drain must not be called when all processed dailies were SKIPPED")
+	}}
+	worker := NewMissedDailyWorker(store, drainer, WithLogger(newSilentLogger()), WithClock(func() time.Time { return fixedNow }))
+
+	if err := worker.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick returned error: %v", err)
+	}
+	if !checkedDue.Equal(pausedDue) {
+		t.Errorf("checkedDue = %v, want %v (occurrence due_date, not sweep now)", checkedDue, pausedDue)
+	}
+	if skipCalls != 1 {
+		t.Errorf("skipCalls = %d, want 1", skipCalls)
+	}
+	if drainer.calls != 0 {
+		t.Errorf("Drain calls = %d, want 0", drainer.calls)
+	}
+}
+
+func TestWorkerTickSafeOrbitMixedBatch(t *testing.T) {
+	pausedDailyID := uuid.MustParse("33333333-3333-3333-3333-333333333333")
+	pausedDue := fixedNow.Add(-4 * time.Hour)
+	missedDue := fixedNow.Add(-time.Hour)
+	var (
+		markCalls  int
+		skipCalls  int
+		missCalls  int
+		outboxRows int
+	)
+
+	store := &mockStore{
+		withTx: func(ctx context.Context, fn func(Tx) error) error {
+			return fn(&mockTx{
+				listPendingExpiredDailies: func(ctx context.Context, before time.Time, limit int32) ([]database.ListPendingExpiredDailiesRow, error) {
+					markCalls++
+					if markCalls == 1 {
+						return []database.ListPendingExpiredDailiesRow{
+							{ID: pgUUID(pausedDailyID), UserID: pgUUID(userID), Difficulty: "HARD", DueDate: pgtype.Timestamptz{Time: pausedDue, Valid: true}},
+							{ID: pgUUID(dailyID), UserID: pgUUID(userID), Difficulty: "EASY", DueDate: pgtype.Timestamptz{Time: missedDue, Valid: true}},
+						}, nil
+					}
+					return nil, nil
+				},
+				isUserInSafeOrbitAt: func(_ context.Context, _ pgtype.UUID, dueDate time.Time) (bool, error) {
+					return dueDate.Equal(pausedDue), nil
+				},
+				skipPendingDaily: func(_ context.Context, daily database.ListPendingExpiredDailiesRow, _ time.Time) error {
+					skipCalls++
+					if daily.ID != pgUUID(pausedDailyID) {
+						t.Errorf("unexpected skipped daily id: %v", daily.ID)
+					}
+					return nil
+				},
+				getDamageAmount: func(_ context.Context, difficulty string) (int32, error) {
+					if difficulty != "EASY" {
+						t.Errorf("GetDamageAmount called for %q, want EASY only", difficulty)
+					}
+					return 5, nil
+				},
+				rollOverPendingDaily: func(_ context.Context, daily database.ListPendingExpiredDailiesRow, _ time.Time) error {
+					missCalls++
+					if daily.ID != pgUUID(dailyID) {
+						t.Errorf("unexpected missed daily id: %v", daily.ID)
+					}
+					return nil
+				},
+				insertOutbox: func(_ context.Context, arg database.InsertOutboxParams) error {
+					outboxRows++
+					var payload events.DailyMissed
+					if err := json.Unmarshal(arg.Payload, &payload); err != nil {
+						return err
+					}
+					if payload.DailyID != dailyID.String() {
+						t.Errorf("payload.DailyID = %s, want %s", payload.DailyID, dailyID)
+					}
+					return nil
+				},
+			})
+		},
+	}
+	drainer := &mockDrainer{}
+	worker := NewMissedDailyWorker(store, drainer, WithLogger(newSilentLogger()), WithClock(func() time.Time { return fixedNow }))
+
+	if err := worker.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick returned error: %v", err)
+	}
+	if skipCalls != 1 || missCalls != 1 || outboxRows != 1 || drainer.calls != 1 {
+		t.Fatalf("got skip=%d miss=%d outbox=%d drain=%d, want 1/1/1/1", skipCalls, missCalls, outboxRows, drainer.calls)
+	}
+}
+
+func TestWorkerTickSafeOrbitErrors(t *testing.T) {
+	t.Run("IsUserInSafeOrbitAt error", func(t *testing.T) {
+		store := &mockStore{
+			withTx: func(ctx context.Context, fn func(Tx) error) error {
+				return fn(&mockTx{
+					listPendingExpiredDailies: func(ctx context.Context, before time.Time, limit int32) ([]database.ListPendingExpiredDailiesRow, error) {
+						return []database.ListPendingExpiredDailiesRow{{ID: pgUUID(dailyID), UserID: pgUUID(userID), DueDate: pgtype.Timestamptz{Time: fixedNow.Add(-time.Hour), Valid: true}}}, nil
+					},
+					isUserInSafeOrbitAt: func(context.Context, pgtype.UUID, time.Time) (bool, error) {
+						return false, errors.New("safe orbit lookup failed")
+					},
+				})
+			},
+		}
+		drainer := &mockDrainer{}
+		worker := NewMissedDailyWorker(store, drainer, WithLogger(newSilentLogger()), WithClock(func() time.Time { return fixedNow }))
+		if err := worker.Tick(context.Background()); err == nil {
+			t.Fatal("expected error from IsUserInSafeOrbitAt")
+		}
+		if drainer.calls != 0 {
+			t.Errorf("Drain calls = %d, want 0", drainer.calls)
+		}
+	})
+
+	t.Run("SkipPendingDaily error", func(t *testing.T) {
+		store := &mockStore{
+			withTx: func(ctx context.Context, fn func(Tx) error) error {
+				return fn(&mockTx{
+					listPendingExpiredDailies: func(ctx context.Context, before time.Time, limit int32) ([]database.ListPendingExpiredDailiesRow, error) {
+						return []database.ListPendingExpiredDailiesRow{{ID: pgUUID(dailyID), UserID: pgUUID(userID), DueDate: pgtype.Timestamptz{Time: fixedNow.Add(-time.Hour), Valid: true}}}, nil
+					},
+					isUserInSafeOrbitAt: func(context.Context, pgtype.UUID, time.Time) (bool, error) {
+						return true, nil
+					},
+					skipPendingDaily: func(context.Context, database.ListPendingExpiredDailiesRow, time.Time) error {
+						return errors.New("skip write failed")
+					},
+				})
+			},
+		}
+		drainer := &mockDrainer{}
+		worker := NewMissedDailyWorker(store, drainer, WithLogger(newSilentLogger()), WithClock(func() time.Time { return fixedNow }))
+		if err := worker.Tick(context.Background()); err == nil {
+			t.Fatal("expected error from SkipPendingDaily")
+		}
+		if drainer.calls != 0 {
+			t.Errorf("Drain calls = %d, want 0", drainer.calls)
+		}
+	})
 }

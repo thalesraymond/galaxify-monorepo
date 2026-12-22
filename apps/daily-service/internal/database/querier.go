@@ -13,12 +13,15 @@ import (
 type Querier interface {
 	CreateDaily(ctx context.Context, arg CreateDailyParams) (Daily, error)
 	CreateDailyHistory(ctx context.Context, arg CreateDailyHistoryParams) error
+	CreateSafeOrbit(ctx context.Context, arg CreateSafeOrbitParams) (SafeOrbitInterval, error)
 	CreateTestTable(ctx context.Context, name string) (TestTable, error)
 	CreateUserCache(ctx context.Context, id pgtype.UUID) error
 	DeleteDaily(ctx context.Context, arg DeleteDailyParams) (int64, error)
 	DeleteOldProcessedEvents(ctx context.Context) (int64, error)
 	DeleteTestTable(ctx context.Context, id int64) error
 	DeleteUserCache(ctx context.Context, id pgtype.UUID) error
+	ExitSafeOrbit(ctx context.Context, arg ExitSafeOrbitParams) (SafeOrbitInterval, error)
+	GetActiveSafeOrbit(ctx context.Context, arg GetActiveSafeOrbitParams) (SafeOrbitInterval, error)
 	GetDaily(ctx context.Context, arg GetDailyParams) (Daily, error)
 	GetDifficultyReward(ctx context.Context, difficulty string) (DifficultyReward, error)
 	GetTestTable(ctx context.Context, id int64) (TestTable, error)
@@ -33,6 +36,7 @@ type Querier interface {
 	ListDifficultyRewards(ctx context.Context) ([]DifficultyReward, error)
 	ListPendingOutbox(ctx context.Context, limit int32) ([]Outbox, error)
 	ListTestTables(ctx context.Context) ([]TestTable, error)
+	LockUserCache(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
 	MarkDailyComplete(ctx context.Context, arg MarkDailyCompleteParams) (Daily, error)
 	MarkDailyMissed(ctx context.Context, id pgtype.UUID) (Daily, error)
 	MarkOutboxPublished(ctx context.Context, id int64) error

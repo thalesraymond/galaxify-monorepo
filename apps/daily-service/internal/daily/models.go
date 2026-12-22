@@ -36,17 +36,43 @@ const (
 	StatusPending   Status = "PENDING"
 	StatusCompleted Status = "COMPLETED"
 	StatusMissed    Status = "MISSED"
+	StatusSkipped   Status = "SKIPPED"
 )
 
 var validStatuses = map[Status]struct{}{
 	StatusPending:   {},
 	StatusCompleted: {},
 	StatusMissed:    {},
+	StatusSkipped:   {},
+}
+
+var validActiveStatuses = map[Status]struct{}{
+	StatusPending:   {},
+	StatusCompleted: {},
+	StatusMissed:    {},
+}
+
+var validHistoryStatuses = map[Status]struct{}{
+	StatusCompleted: {},
+	StatusMissed:    {},
+	StatusSkipped:   {},
 }
 
 // IsValidStatus checks if the given status is supported.
 func IsValidStatus(s Status) bool {
 	_, ok := validStatuses[s]
+	return ok
+}
+
+// IsValidActiveStatus checks if the given status is supported for active Daily filtering.
+func IsValidActiveStatus(s Status) bool {
+	_, ok := validActiveStatuses[s]
+	return ok
+}
+
+// IsValidHistoryStatus checks if the given status is supported for Daily History entries and filtering.
+func IsValidHistoryStatus(s Status) bool {
+	_, ok := validHistoryStatuses[s]
 	return ok
 }
 
@@ -123,10 +149,12 @@ type ListFilter struct {
 // HistoryQuery bounds one Daily History page. Limit is clamped to
 // [1, MaxHistoryPageSize]; a non-positive Limit selects DefaultHistoryPageSize.
 // Cursor is the opaque continuation token returned as the previous page's
-// NextCursor; an empty Cursor starts at the newest occurrence.
+// NextCursor; an empty Cursor starts at the newest occurrence. Status
+// optionally filters rows to COMPLETED, MISSED, or SKIPPED.
 type HistoryQuery struct {
 	Limit  int
 	Cursor string
+	Status *Status
 }
 
 // HistoryPage is one stable descending page of a user's Daily History. Items

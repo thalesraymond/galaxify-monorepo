@@ -15,7 +15,7 @@ const createDailyHistory = `-- name: CreateDailyHistory :exec
 INSERT INTO daily_history (
     daily_id, user_id, title, description, difficulty, due_date, time_zone, status, missed_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, 'MISSED', $8
+    $1, $2, $3, $4, $5, $6, $7, $8, $9
 )
 `
 
@@ -27,6 +27,7 @@ type CreateDailyHistoryParams struct {
 	Difficulty  string
 	DueDate     pgtype.Timestamptz
 	TimeZone    string
+	Status      string
 	MissedAt    pgtype.Timestamptz
 }
 
@@ -39,6 +40,7 @@ func (q *Queries) CreateDailyHistory(ctx context.Context, arg CreateDailyHistory
 		arg.Difficulty,
 		arg.DueDate,
 		arg.TimeZone,
+		arg.Status,
 		arg.MissedAt,
 	)
 	return err
@@ -53,6 +55,28 @@ func (q *Queries) GetDamageAmount(ctx context.Context, difficulty string) (int32
 	var damage_amount int32
 	err := row.Scan(&damage_amount)
 	return damage_amount, err
+}
+
+const isUserInSafeOrbitAt = `-- name: IsUserInSafeOrbitAt :one
+SELECT EXISTS (
+    SELECT 1
+    FROM safe_orbit_intervals
+    WHERE user_id = $1
+      AND starts_at <= $2
+      AND (ends_at IS NULL OR $2 < ends_at)
+)
+`
+
+type IsUserInSafeOrbitAtParams struct {
+	UserID  pgtype.UUID
+	DueDate pgtype.Timestamptz
+}
+
+func (q *Queries) IsUserInSafeOrbitAt(ctx context.Context, arg IsUserInSafeOrbitAtParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isUserInSafeOrbitAt, arg.UserID, arg.DueDate)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const listCompletedExpiredDailies = `-- name: ListCompletedExpiredDailies :many

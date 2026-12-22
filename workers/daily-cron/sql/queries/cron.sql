@@ -11,11 +11,20 @@ FOR UPDATE SKIP LOCKED;
 -- name: GetDamageAmount :one
 SELECT damage_amount FROM difficulty_rewards WHERE difficulty = @difficulty;
 
+-- name: IsUserInSafeOrbitAt :one
+SELECT EXISTS (
+    SELECT 1
+    FROM safe_orbit_intervals
+    WHERE user_id = @user_id
+      AND starts_at <= @due_date
+      AND (ends_at IS NULL OR @due_date < ends_at)
+);
+
 -- name: CreateDailyHistory :exec
 INSERT INTO daily_history (
     daily_id, user_id, title, description, difficulty, due_date, time_zone, status, missed_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, 'MISSED', $8
+    @daily_id, @user_id, @title, @description, @difficulty, @due_date, @time_zone, @status, @missed_at
 );
 
 -- name: RollOverPendingDaily :exec

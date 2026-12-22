@@ -164,6 +164,7 @@ func TestDailyHistoryPaginationQueryContract(t *testing.T) {
 
 	if _, err := queries.ListDailyHistory(context.Background(), ListDailyHistoryParams{
 		UserID:           pgtype.UUID{Bytes: userID, Valid: true},
+		Status:           pgtype.Text{String: "SKIPPED", Valid: true},
 		CursorDueDate:    pgtype.Timestamptz{Time: dueDate, Valid: true},
 		CursorArchivedAt: pgtype.Timestamptz{Time: archivedAt, Valid: true},
 		CursorID:         pgtype.UUID{Bytes: cursorID, Valid: true},
@@ -178,23 +179,26 @@ func TestDailyHistoryPaginationQueryContract(t *testing.T) {
 	call := db.calls[0]
 	assertDailyHistoryPaginationStatement(t, call.statement)
 
-	if len(call.arguments) != 5 {
-		t.Fatalf("arguments = %d, want 5", len(call.arguments))
+	if len(call.arguments) != 6 {
+		t.Fatalf("arguments = %d, want 6", len(call.arguments))
 	}
 	if got, ok := call.arguments[0].(pgtype.UUID); !ok || got.Bytes != userID {
 		t.Errorf("argument 1 = %#v, want user id %v", call.arguments[0], userID)
 	}
-	if got, ok := call.arguments[1].(pgtype.Timestamptz); !ok || !got.Time.Equal(dueDate) {
-		t.Errorf("argument 2 = %#v, want cursor due date %v", call.arguments[1], dueDate)
+	if got, ok := call.arguments[1].(pgtype.Text); !ok || !got.Valid || got.String != "SKIPPED" {
+		t.Errorf("argument 2 = %#v, want status SKIPPED", call.arguments[1])
 	}
-	if got, ok := call.arguments[2].(pgtype.Timestamptz); !ok || !got.Time.Equal(archivedAt) {
-		t.Errorf("argument 3 = %#v, want cursor archived at %v", call.arguments[2], archivedAt)
+	if got, ok := call.arguments[2].(pgtype.Timestamptz); !ok || !got.Time.Equal(dueDate) {
+		t.Errorf("argument 3 = %#v, want cursor due date %v", call.arguments[2], dueDate)
 	}
-	if got, ok := call.arguments[3].(pgtype.UUID); !ok || got.Bytes != cursorID {
-		t.Errorf("argument 4 = %#v, want cursor id %v", call.arguments[3], cursorID)
+	if got, ok := call.arguments[3].(pgtype.Timestamptz); !ok || !got.Time.Equal(archivedAt) {
+		t.Errorf("argument 4 = %#v, want cursor archived at %v", call.arguments[3], archivedAt)
 	}
-	if got, ok := call.arguments[4].(int32); !ok || got != 21 {
-		t.Errorf("argument 5 = %#v, want page size 21", call.arguments[4])
+	if got, ok := call.arguments[4].(pgtype.UUID); !ok || got.Bytes != cursorID {
+		t.Errorf("argument 5 = %#v, want cursor id %v", call.arguments[4], cursorID)
+	}
+	if got, ok := call.arguments[5].(int32); !ok || got != 21 {
+		t.Errorf("argument 6 = %#v, want page size 21", call.arguments[5])
 	}
 }
 
@@ -203,13 +207,16 @@ func assertDailyHistoryPaginationStatement(t *testing.T, statement string) {
 	if !strings.Contains(statement, "user_id = $1") {
 		t.Errorf("statement is missing the ownership predicate: %q", statement)
 	}
+	if !strings.Contains(statement, "$2::text IS NULL OR status = $2") {
+		t.Errorf("statement is missing the optional status filter predicate: %q", statement)
+	}
 	if !strings.Contains(statement, "(due_date, archived_at, id) <") {
 		t.Errorf("statement is missing the keyset tuple predicate: %q", statement)
 	}
 	if !strings.Contains(statement, "ORDER BY due_date DESC, archived_at DESC, id DESC") {
 		t.Errorf("statement is missing the deterministic descending order including the id tie-breaker: %q", statement)
 	}
-	if !strings.Contains(statement, "LIMIT $5::int") {
+	if !strings.Contains(statement, "LIMIT $6::int") {
 		t.Errorf("statement is missing the bounded page limit: %q", statement)
 	}
 }

@@ -48,11 +48,20 @@ type Outbox struct {
 	EventType   string
 	Payload     []byte
 	RequestID   pgtype.Text
+	Traceparent pgtype.Text
+	Tracestate  pgtype.Text
 	Status      string
 	CreatedAt   pgtype.Timestamptz
 	PublishedAt pgtype.Timestamptz
-	Traceparent pgtype.Text
-	Tracestate  pgtype.Text
+}
+
+type SafeOrbitInterval struct {
+	ID        pgtype.UUID
+	UserID    pgtype.UUID
+	StartsAt  pgtype.Timestamptz
+	EndsAt    pgtype.Timestamptz
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
 }
 
 type UsersCache struct {

@@ -171,6 +171,9 @@ func run(logger *slog.Logger) error {
 	dailyHandler := handler.NewDailyHandler(dailyManager, authHandshake, logger)
 	dailyHandler.RegisterDailyRoutes(mux)
 
+	safeOrbitHandler := handler.NewSafeOrbitHandler(dailyManager, authHandshake, logger)
+	safeOrbitHandler.RegisterSafeOrbitRoutes(mux)
+
 	outboxDrainer := events.NewOutboxDrainer(func(ctx context.Context) (events.OutboxBatch, error) {
 		tx, err := pool.Begin(ctx)
 		if err != nil {
