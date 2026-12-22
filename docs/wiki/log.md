@@ -388,3 +388,22 @@ contracts — with `PATCH /users/me` intentionally aligning missing-row handling
 (`ErrNotFound`) from `500 INTERNAL_ERROR` to `401 AUTH_INVALID_TOKEN` to match
 `GET /users/me` and `docs/openapi/user-service.yaml`. Added **Player Account**
 to `CONTEXT.md`.
+
+## [2026-12-21] verify | Cross-service key rotation and failure scenarios (#339)
+
+Added `apps/user-service/internal/handler/rotation_integration_test.go`
+(`//go:build integration`) exercising multi-replica `user-service` HTTP servers
+(`Keyring`, `JWKSHandler`, `SessionHandler`, `MeHandler`) and downstream
+`sharedhttp.AuthHandshake` + `auth.SimpleJWKSCache` verifiers against real
+PostgreSQL (`pkg/pgtest`): overlapping rotation and `ForceRefresh` across
+replicas (periodic reload and `/users/me` miss-reload), concurrent random-`kid`
+floods bounded by `singleflight` + cooldown, mid-overlap restart, `verify_until`
+expiry + downstream TTL rejection (`401 AUTH_UNKNOWN_KID`), emergency revocation
+(`--kid` and `--active`) with `POST /auth/refresh` recovery, transient `user_db`
+and JWKS (HTTP 503 and connection refused) outages with stale fallback and `500
+AUTH_KEY_FETCH_FAILED` for unknown `kid`s, and secret-free operational output
+across `slog`, compiled `user-service keys` CLI stdout/stderr, JWKS JSON, and
+HTTP error responses. Confirmed `apps/daily-service/main.go`,
+`apps/ship-service/main.go`, and `apps/expedition-service/main.go` use
+`auth.NewSimpleJWKSCache(jwksURL)` with ADR-0020 defaults (`5m` max TTL, `10s`
+cooldown). No production defects found.
