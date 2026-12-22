@@ -38,7 +38,7 @@ func (q *Queries) InsertOutbox(ctx context.Context, arg InsertOutboxParams) erro
 }
 
 const listPendingOutbox = `-- name: ListPendingOutbox :many
-SELECT id, event_id, event_type, payload, request_id, status, created_at, published_at, traceparent, tracestate FROM outbox
+SELECT id, event_id, event_type, payload, request_id, traceparent, tracestate, status, created_at, published_at FROM outbox
 WHERE status = 'PENDING'
 ORDER BY created_at ASC
 LIMIT $1
@@ -60,11 +60,11 @@ func (q *Queries) ListPendingOutbox(ctx context.Context, limit int32) ([]Outbox,
 			&i.EventType,
 			&i.Payload,
 			&i.RequestID,
+			&i.Traceparent,
+			&i.Tracestate,
 			&i.Status,
 			&i.CreatedAt,
 			&i.PublishedAt,
-			&i.Traceparent,
-			&i.Tracestate,
 		); err != nil {
 			return nil, err
 		}

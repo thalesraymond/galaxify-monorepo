@@ -27,6 +27,63 @@ type ExpeditionResult struct {
 	MaterialsReward int32
 }
 
+type Fleet struct {
+	ID          pgtype.UUID
+	Name        string
+	OwnerUserID pgtype.UUID
+	Status      string
+	MaxMembers  int32
+	CreatedAt   pgtype.Timestamptz
+	DisbandedAt pgtype.Timestamptz
+}
+
+type FleetGoal struct {
+	ID              pgtype.UUID
+	FleetID         pgtype.UUID
+	TargetProgress  int32
+	CurrentProgress int32
+	RewardMaterials int32
+	Status          string
+	StartsAt        pgtype.Timestamptz
+	EndsAt          pgtype.Timestamptz
+	ResolvedAt      pgtype.Timestamptz
+}
+
+type FleetGoalContribution struct {
+	ID            pgtype.UUID
+	FleetGoalID   pgtype.UUID
+	UserID        pgtype.UUID
+	EventID       pgtype.UUID
+	ContributedAt pgtype.Timestamptz
+}
+
+type FleetGoalReward struct {
+	RewardID        pgtype.UUID
+	FleetGoalID     pgtype.UUID
+	UserID          pgtype.UUID
+	MaterialsReward int32
+	CreatedAt       pgtype.Timestamptz
+}
+
+type FleetInvitation struct {
+	ID         pgtype.UUID
+	FleetID    pgtype.UUID
+	InviteCode string
+	CreatedBy  pgtype.UUID
+	ExpiresAt  pgtype.Timestamptz
+	UsedAt     pgtype.Timestamptz
+	UsedBy     pgtype.UUID
+	RevokedAt  pgtype.Timestamptz
+	CreatedAt  pgtype.Timestamptz
+}
+
+type FleetMember struct {
+	FleetID  pgtype.UUID
+	UserID   pgtype.UUID
+	Role     string
+	JoinedAt pgtype.Timestamptz
+}
+
 type Outbox struct {
 	ID          int64
 	EventID     pgtype.UUID

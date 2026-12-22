@@ -135,6 +135,16 @@ func run(logger *slog.Logger) error {
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
 	))
+	subscriber.On("user.deleted", consumer.NewUserDeletedHandler(
+		pool,
+		idempotencyStoreFactory,
+		events.WithLogger(logger),
+	))
+	subscriber.On("daily.completed", consumer.NewDailyCompletedHandler(
+		pool,
+		idempotencyStoreFactory,
+		events.WithLogger(logger),
+	))
 	if err := subscriber.Start(subCtx); err != nil {
 		return fmt.Errorf("start subscriber: %w", err)
 	}

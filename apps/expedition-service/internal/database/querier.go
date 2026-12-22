@@ -11,26 +11,54 @@ import (
 )
 
 type Querier interface {
+	CountFleetMembers(ctx context.Context, fleetID pgtype.UUID) (int64, error)
 	CreateTestTable(ctx context.Context, name string) (TestTable, error)
+	DeleteFleetMember(ctx context.Context, arg DeleteFleetMemberParams) error
 	DeleteOldProcessedEvents(ctx context.Context) (int64, error)
+	DeleteShipCache(ctx context.Context, userID pgtype.UUID) error
 	DeleteTestTable(ctx context.Context, id int64) error
+	DisbandFleet(ctx context.Context, arg DisbandFleetParams) (Fleet, error)
+	FailActiveFleetGoal(ctx context.Context, arg FailActiveFleetGoalParams) (FleetGoal, error)
+	GetActiveFleetByID(ctx context.Context, id pgtype.UUID) (Fleet, error)
+	GetActiveFleetGoal(ctx context.Context, fleetID pgtype.UUID) (FleetGoal, error)
+	GetActiveFleetGoalForUpdate(ctx context.Context, fleetID pgtype.UUID) (FleetGoal, error)
 	GetByID(ctx context.Context, id pgtype.UUID) (Expedition, error)
 	GetByIDAndUser(ctx context.Context, arg GetByIDAndUserParams) (Expedition, error)
 	GetCurrentByUser(ctx context.Context, userID pgtype.UUID) (Expedition, error)
+	GetFleetByIDForUpdate(ctx context.Context, id pgtype.UUID) (Fleet, error)
+	GetFleetInvitationByCode(ctx context.Context, inviteCode string) (FleetInvitation, error)
+	GetFleetInvitationByCodeForUpdate(ctx context.Context, inviteCode string) (FleetInvitation, error)
+	GetFleetMemberByFleetAndUser(ctx context.Context, arg GetFleetMemberByFleetAndUserParams) (FleetMember, error)
+	GetFleetMemberByUser(ctx context.Context, userID pgtype.UUID) (FleetMember, error)
 	GetLastResolveAt(ctx context.Context, userID pgtype.UUID) (pgtype.Timestamptz, error)
+	GetNextOwnerCandidate(ctx context.Context, arg GetNextOwnerCandidateParams) (FleetMember, error)
 	GetResultByExpedition(ctx context.Context, expeditionID pgtype.UUID) (ExpeditionResult, error)
 	GetShipCache(ctx context.Context, userID pgtype.UUID) (UserShipStateCache, error)
 	GetTestTable(ctx context.Context, id int64) (TestTable, error)
+	IncrementFleetGoalProgress(ctx context.Context, id pgtype.UUID) (FleetGoal, error)
 	InsertExpedition(ctx context.Context, arg InsertExpeditionParams) (Expedition, error)
 	InsertExpeditionResult(ctx context.Context, arg InsertExpeditionResultParams) (ExpeditionResult, error)
+	InsertFleet(ctx context.Context, arg InsertFleetParams) (Fleet, error)
+	InsertFleetGoal(ctx context.Context, arg InsertFleetGoalParams) (FleetGoal, error)
+	InsertFleetGoalContribution(ctx context.Context, arg InsertFleetGoalContributionParams) (int64, error)
+	InsertFleetInvitation(ctx context.Context, arg InsertFleetInvitationParams) (FleetInvitation, error)
+	InsertFleetMember(ctx context.Context, arg InsertFleetMemberParams) (FleetMember, error)
 	InsertOutbox(ctx context.Context, arg InsertOutboxParams) error
 	InsertProcessedEvent(ctx context.Context, eventID pgtype.UUID) (int64, error)
 	ListAllShipCache(ctx context.Context) ([]UserShipStateCache, error)
 	ListByUser(ctx context.Context, arg ListByUserParams) ([]Expedition, error)
+	ListContributionCountsByGoal(ctx context.Context, fleetGoalID pgtype.UUID) ([]ListContributionCountsByGoalRow, error)
+	ListFleetMembers(ctx context.Context, fleetID pgtype.UUID) ([]FleetMember, error)
+	ListOpenFleetInvitations(ctx context.Context, arg ListOpenFleetInvitationsParams) ([]FleetInvitation, error)
 	ListPendingOutbox(ctx context.Context, limit int32) ([]Outbox, error)
 	ListTestTables(ctx context.Context) ([]TestTable, error)
+	MarkFleetInvitationUsed(ctx context.Context, arg MarkFleetInvitationUsedParams) (FleetInvitation, error)
 	MarkOutboxPublished(ctx context.Context, id int64) error
+	RevokeAllOpenFleetInvitations(ctx context.Context, arg RevokeAllOpenFleetInvitationsParams) error
+	RevokeFleetInvitation(ctx context.Context, arg RevokeFleetInvitationParams) (FleetInvitation, error)
 	SeedShipCache(ctx context.Context, arg SeedShipCacheParams) error
+	UpdateFleetMemberRole(ctx context.Context, arg UpdateFleetMemberRoleParams) error
+	UpdateFleetOwner(ctx context.Context, arg UpdateFleetOwnerParams) (Fleet, error)
 	UpdateTestTable(ctx context.Context, arg UpdateTestTableParams) (TestTable, error)
 	UpsertShipCache(ctx context.Context, arg UpsertShipCacheParams) (int64, error)
 }

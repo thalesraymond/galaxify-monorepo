@@ -11,6 +11,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteShipCache = `-- name: DeleteShipCache :exec
+DELETE FROM user_ship_state_cache
+WHERE user_id = $1
+`
+
+func (q *Queries) DeleteShipCache(ctx context.Context, userID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteShipCache, userID)
+	return err
+}
+
 const getShipCache = `-- name: GetShipCache :one
 SELECT user_id, hull_health, materials_balance, updated_at, revision FROM user_ship_state_cache
 WHERE user_id = $1
@@ -102,7 +112,12 @@ type UpsertShipCacheParams struct {
 }
 
 func (q *Queries) UpsertShipCache(ctx context.Context, arg UpsertShipCacheParams) (int64, error) {
-	result, err := q.db.Exec(ctx, upsertShipCache, arg.UserID, arg.HullHealth, arg.MaterialsBalance, arg.Revision)
+	result, err := q.db.Exec(ctx, upsertShipCache,
+		arg.UserID,
+		arg.HullHealth,
+		arg.MaterialsBalance,
+		arg.Revision,
+	)
 	if err != nil {
 		return 0, err
 	}
