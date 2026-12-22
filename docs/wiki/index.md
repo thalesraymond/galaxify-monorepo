@@ -28,6 +28,17 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
 
 ## Decisions
 
+- [Overlapping signing-key rotation (ADR-0020)](../adr/0020-overlapping-signing-key-rotation.md) —
+  On 2026-12-21, #339 added the `//go:build integration` cross-service test
+  suite in `apps/user-service/internal/handler/rotation_integration_test.go`
+  exercising multi-replica `user-service` + downstream `sharedhttp.AuthHandshake`
+  / `auth.SimpleJWKSCache` across concurrent rotation/overlap/`ForceRefresh`,
+  random-`kid` flood bounds, restart, expiry, emergency revocation + refresh
+  recovery, `user_db` and sustained JWKS outages, and secret-free operational
+  output; fixed `Keyring.GetKey` to preserve `lastReloadErr` during cooldown
+  (matching `SimpleJWKSCache`); confirmed `daily-service`, `ship-service`, and
+  `expedition-service` use `auth.NewSimpleJWKSCache(jwksURL)` with ADR-0020
+  defaults (`5m` max TTL, `10s` cooldown).
 - [Cooperative Fleet goals and membership (ADR-0024)](../adr/0024-cooperative-fleet-goals-and-membership.md) —
   On 2026-12-17, #333 approved the cooperative Fleet MVP inside
   `apps/expedition-service` (`internal/fleet`) and `workers/expedition-worker`:
@@ -166,16 +177,6 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
   2026-11-14 (ADR-0014), `src/shared/reconciliation` was deepened to absorb
   `balanceGate.ts`, scoped `Meta` expectation stores, `ConflictPolicy`, atomic
   `publish -> isSatisfied`, `SessionGuard`, and `ReconciliationEnvironment`.
-- [Overlapping signing-key rotation (ADR-0020)](../adr/0020-overlapping-signing-key-rotation.md) —
-  On 2026-12-21, #339 added the `//go:build integration` cross-service test
-  suite in `apps/user-service/internal/handler/rotation_integration_test.go`
-  exercising multi-replica `user-service` + downstream `sharedhttp.AuthHandshake`
-  / `auth.SimpleJWKSCache` across overlap/ForceRefresh, random-`kid` flood
-  bounds, restart, expiry, emergency revocation + refresh recovery, `user_db`
-  and JWKS outages, and secret-free operational output; confirmed
-  `daily-service`, `ship-service`, and `expedition-service` use
-  `auth.NewSimpleJWKSCache(jwksURL)` with ADR-0020 defaults (`5m` max TTL,
-  `10s` cooldown).
 
 ## Preferences
 

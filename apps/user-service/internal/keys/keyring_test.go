@@ -203,7 +203,13 @@ func TestKeyring_ReloadJWKsAndFallback(t *testing.T) {
 		t.Fatal("expected kid-active public key to remain available")
 	}
 
-	// Unknown kid miss triggers reload once DB recovers.
+	// Unknown kid during DB outage returns reload error (not ErrUnknownKeyID),
+	// including inside the minRefreshInterval cooldown window.
+	if _, err := kr.GetKey(context.Background(), "unknown-during-outage"); err == nil || errors.Is(err, auth.ErrUnknownKeyID) {
+		t.Fatalf("expected reload error for unknown kid during DB outage cooldown, got %v", err)
+	}
+
+	// Unknown kid miss triggers reload once DB recovers and clears lastReloadErr.
 	dbErr = nil
 	keyNew := makeDBKey(t, "kid-rotated", StatusActive, nil)
 	rows = []database.JwtKey{keyNew, makeDBKey(t, "kid-active", StatusVerifyOnly, &future)}
@@ -211,6 +217,9 @@ func TestKeyring_ReloadJWKsAndFallback(t *testing.T) {
 
 	if _, err := kr.GetKey(context.Background(), "kid-rotated"); err != nil {
 		t.Fatalf("expected GetKey(kid-rotated) to reload and succeed, got %v", err)
+	}
+	if _, err := kr.GetKey(context.Background(), "still-unknown"); !errors.Is(err, auth.ErrUnknownKeyID) {
+		t.Fatalf("expected ErrUnknownKeyID after recovery cleared lastReloadErr, got %v", err)
 	}
 	_, activeAfter, err := kr.SigningKey()
 	if err != nil || activeAfter != "kid-rotated" {

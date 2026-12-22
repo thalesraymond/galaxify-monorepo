@@ -395,15 +395,25 @@ Added `apps/user-service/internal/handler/rotation_integration_test.go`
 (`//go:build integration`) exercising multi-replica `user-service` HTTP servers
 (`Keyring`, `JWKSHandler`, `SessionHandler`, `MeHandler`) and downstream
 `sharedhttp.AuthHandshake` + `auth.SimpleJWKSCache` verifiers against real
-PostgreSQL (`pkg/pgtest`): overlapping rotation and `ForceRefresh` across
-replicas (periodic reload and `/users/me` miss-reload), concurrent random-`kid`
-floods bounded by `singleflight` + cooldown, mid-overlap restart, `verify_until`
-expiry + downstream TTL rejection (`401 AUTH_UNKNOWN_KID`), emergency revocation
-(`--kid` and `--active`) with `POST /auth/refresh` recovery, transient `user_db`
-and JWKS (HTTP 503 and connection refused) outages with stale fallback and `500
-AUTH_KEY_FETCH_FAILED` for unknown `kid`s, and secret-free operational output
-across `slog`, compiled `user-service keys` CLI stdout/stderr, JWKS JSON, and
-HTTP error responses. Confirmed `apps/daily-service/main.go`,
-`apps/ship-service/main.go`, and `apps/expedition-service/main.go` use
-`auth.NewSimpleJWKSCache(jwksURL)` with ADR-0020 defaults (`5m` max TTL, `10s`
-cooldown). No production defects found.
+PostgreSQL (`pkg/pgtest`): concurrent signing across replicas during rotation
+with overlap and `ForceRefresh` (periodic reload and `/users/me` miss-reload),
+concurrent random-`kid` floods bounded by `singleflight` + cooldown,
+mid-overlap restart, `verify_until` expiry + downstream TTL rejection (`401
+AUTH_UNKNOWN_KID`), emergency revocation (`--kid` and `--active`) with `POST
+/auth/refresh` recovery, transient `user_db` and sustained JWKS (HTTP 503 and
+connection refused) outages with stale fallback and `500 AUTH_KEY_FETCH_FAILED`
+for unknown `kid`s, and secret-free operational output across `slog` (including
+`SimpleJWKSCache` stale-key warnings), compiled `user-service keys` CLI
+stdout/stderr (before/after rotate/revoke and error paths), JWKS JSON, and HTTP
+401/500 error responses (including `POST /auth/refresh` `401` and malformed JWTs).
+Confirmed `apps/daily-service/main.go`, `apps/ship-service/main.go`, and
+`apps/expedition-service/main.go` use `auth.NewSimpleJWKSCache(jwksURL)` with
+ADR-0020 defaults (`5m` max TTL, `10s` cooldown).
+
+**Defect uncovered and fixed during review**: `Keyring.GetKey`
+(`apps/user-service/internal/keys/keyring.go`) did not record `lastReloadErr`,
+so during a `user_db` outage inside the 10s `minRefreshInterval` cooldown,
+unknown-`kid` requests returned `401 AUTH_UNKNOWN_KID` instead of `500
+AUTH_KEY_FETCH_FAILED` (unlike `SimpleJWKSCache`). Fixed `Keyring` to preserve
+`lastReloadErr` across cooldown and clear it on successful `Reload`, with unit
+and non-zero-cooldown integration regression tests.

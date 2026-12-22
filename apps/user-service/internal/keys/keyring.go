@@ -96,6 +96,7 @@ type Keyring struct {
 	keys               map[string]keyringEntry
 	orderedKIDs        []string
 	lastReloadAttempt  time.Time
+	lastReloadErr      error
 	minRefreshInterval time.Duration
 	reloadInterval     time.Duration
 	nowFn              func() time.Time
@@ -147,6 +148,7 @@ func (k *Keyring) Reload(ctx context.Context) error {
 	if err != nil {
 		k.mu.Lock()
 		k.lastReloadAttempt = k.now()
+		k.lastReloadErr = err
 		k.mu.Unlock()
 		k.logger.Error("failed to reload signing keyring; keeping last-known-good keyring", "error", err)
 		return err
@@ -204,6 +206,7 @@ func (k *Keyring) Reload(ctx context.Context) error {
 		err := errors.New("no valid ACTIVE signing key in publishable keyring")
 		k.mu.Lock()
 		k.lastReloadAttempt = k.now()
+		k.lastReloadErr = err
 		k.mu.Unlock()
 		k.logger.Error("failed to reload signing keyring; keeping last-known-good keyring", "error", err)
 		return err
@@ -215,6 +218,7 @@ func (k *Keyring) Reload(ctx context.Context) error {
 	k.keys = newKeys
 	k.orderedKIDs = newOrder
 	k.lastReloadAttempt = k.now()
+	k.lastReloadErr = nil
 	k.mu.Unlock()
 
 	return nil
@@ -297,17 +301,20 @@ func (k *Keyring) GetKey(ctx context.Context, kid string) (crypto.PublicKey, err
 		}
 		return nil, k.Reload(ctx)
 	})
-	if err != nil {
-		return nil, fmt.Errorf("reload signing keyring: %w", err)
-	}
-
 	now = k.now()
 	k.mu.RLock()
 	entry, ok = k.keys[kid]
 	valid = ok && (entry.verifyUntil == nil || entry.verifyUntil.After(now))
+	lastErr := k.lastReloadErr
 	k.mu.RUnlock()
-	if !valid {
-		return nil, auth.ErrUnknownKeyID
+	if valid {
+		return entry.pub, nil
 	}
-	return entry.pub, nil
+	if err != nil {
+		return nil, fmt.Errorf("reload signing keyring: %w", err)
+	}
+	if lastErr != nil {
+		return nil, fmt.Errorf("reload signing keyring: %w", lastErr)
+	}
+	return nil, auth.ErrUnknownKeyID
 }
