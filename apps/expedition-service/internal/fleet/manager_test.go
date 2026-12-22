@@ -1,6 +1,7 @@
 package fleet_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -60,7 +61,7 @@ func TestNormalizeName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := fleet.NormalizeName(tc.input)
 			if tc.wantErr != nil {
-				if err != tc.wantErr {
+				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("NormalizeName(%q) error = %v, want %v", tc.input, err, tc.wantErr)
 				}
 				return

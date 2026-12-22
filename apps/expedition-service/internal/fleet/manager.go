@@ -19,21 +19,19 @@ import (
 )
 
 type manager struct {
-	store         Store
-	txStarter     TxStarter
-	storeFactory  func(pgx.Tx) Store
-	now           func() time.Time
-	genInviteCode func() (string, error)
+	store        Store
+	txStarter    TxStarter
+	storeFactory func(pgx.Tx) Store
+	now          func() time.Time
 }
 
 // NewManager creates the cooperative Fleet lifecycle manager.
 func NewManager(store Store, txStarter TxStarter, storeFactory func(pgx.Tx) Store, opts ...Option) Manager {
 	m := &manager{
-		store:         store,
-		txStarter:     txStarter,
-		storeFactory:  storeFactory,
-		now:           time.Now,
-		genInviteCode: generateInviteCode,
+		store:        store,
+		txStarter:    txStarter,
+		storeFactory: storeFactory,
+		now:          time.Now,
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -133,12 +131,9 @@ func (m *manager) GetCurrentFleet(ctx context.Context, userID uuid.UUID) (FleetV
 }
 
 func (m *manager) CreateInvitation(ctx context.Context, ownerID uuid.UUID) (Invitation, error) {
-	code, err := m.genInviteCode()
+	code, err := generateInviteCode()
 	if err != nil {
 		return Invitation{}, err
-	}
-	if strings.TrimSpace(code) == "" {
-		return Invitation{}, ErrInvalidInput
 	}
 
 	tx, err := m.txStarter.Begin(ctx)
@@ -532,35 +527,14 @@ func recordDailyContributionTx(
 // last member, the Fleet is disbanded, any ACTIVE goal becomes FAILED, and all
 // open invitations are revoked.
 func removeMemberTx(ctx context.Context, store Store, userID uuid.UUID, now time.Time) (bool, error) {
+	fleetRow, memberRow, err := lockActiveFleetForMember(ctx, store, userID, false)
+	if errors.Is(err, ErrFleetNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	pgUserID := pgUUID(userID)
-	initialMember, err := store.GetFleetMemberByUser(ctx, pgUserID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("get fleet member for removal: %w", err)
-	}
-
-	fleetRow, err := store.GetFleetByIDForUpdate(ctx, initialMember.FleetID)
-	if errors.Is(err, pgx.ErrNoRows) || fleetRow.Status != StatusActive {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("lock fleet for member removal: %w", err)
-	}
-
-	// Re-read membership after acquiring the Fleet lock so a concurrent owner
-	// transfer cannot cause a newly promoted OWNER to be deleted as MEMBER.
-	memberRow, err := store.GetFleetMemberByFleetAndUser(ctx, database.GetFleetMemberByFleetAndUserParams{
-		FleetID: fleetRow.ID,
-		UserID:  pgUserID,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("re-read fleet member under lock: %w", err)
-	}
 
 	if memberRow.Role != RoleOwner {
 		if err := store.DeleteFleetMember(ctx, database.DeleteFleetMemberParams{
@@ -636,38 +610,42 @@ func lockActiveFleetForMember(
 	requireOwner bool,
 ) (database.Fleet, database.FleetMember, error) {
 	pgUserID := pgUUID(userID)
-	initialMember, err := store.GetFleetMemberByUser(ctx, pgUserID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return database.Fleet{}, database.FleetMember{}, ErrFleetNotFound
-	}
-	if err != nil {
-		return database.Fleet{}, database.FleetMember{}, fmt.Errorf("get fleet membership: %w", err)
-	}
+	for range 3 {
+		initialMember, err := store.GetFleetMemberByUser(ctx, pgUserID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return database.Fleet{}, database.FleetMember{}, ErrFleetNotFound
+		}
+		if err != nil {
+			return database.Fleet{}, database.FleetMember{}, fmt.Errorf("get fleet membership: %w", err)
+		}
 
-	fleetRow, err := store.GetFleetByIDForUpdate(ctx, initialMember.FleetID)
-	if errors.Is(err, pgx.ErrNoRows) || fleetRow.Status != StatusActive {
-		return database.Fleet{}, database.FleetMember{}, ErrFleetNotFound
-	}
-	if err != nil {
-		return database.Fleet{}, database.FleetMember{}, fmt.Errorf("lock fleet: %w", err)
-	}
+		fleetRow, err := store.GetFleetByIDForUpdate(ctx, initialMember.FleetID)
+		if errors.Is(err, pgx.ErrNoRows) || fleetRow.Status != StatusActive {
+			return database.Fleet{}, database.FleetMember{}, ErrFleetNotFound
+		}
+		if err != nil {
+			return database.Fleet{}, database.FleetMember{}, fmt.Errorf("lock fleet: %w", err)
+		}
 
-	// Re-read membership under the Fleet lock to observe concurrent kicks or promotions.
-	memberRow, err := store.GetFleetMemberByFleetAndUser(ctx, database.GetFleetMemberByFleetAndUserParams{
-		FleetID: fleetRow.ID,
-		UserID:  pgUserID,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return database.Fleet{}, database.FleetMember{}, ErrFleetNotFound
-	}
-	if err != nil {
-		return database.Fleet{}, database.FleetMember{}, fmt.Errorf("re-read fleet membership under lock: %w", err)
-	}
+		// Re-read membership under the Fleet lock to observe concurrent kicks,
+		// owner promotions, or Fleet switches.
+		memberRow, err := store.GetFleetMemberByUser(ctx, pgUserID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return database.Fleet{}, database.FleetMember{}, ErrFleetNotFound
+		}
+		if err != nil {
+			return database.Fleet{}, database.FleetMember{}, fmt.Errorf("re-read fleet membership under lock: %w", err)
+		}
+		if memberRow.FleetID != fleetRow.ID {
+			continue
+		}
 
-	if requireOwner && memberRow.Role != RoleOwner {
-		return database.Fleet{}, database.FleetMember{}, ErrOwnerRequired
+		if requireOwner && memberRow.Role != RoleOwner {
+			return database.Fleet{}, database.FleetMember{}, ErrOwnerRequired
+		}
+		return fleetRow, memberRow, nil
 	}
-	return fleetRow, memberRow, nil
+	return database.Fleet{}, database.FleetMember{}, fmt.Errorf("fleet membership changed concurrently during lock")
 }
 
 func loadFleetViewForUser(ctx context.Context, store Store, userID uuid.UUID) (FleetView, error) {

@@ -5,7 +5,6 @@ package fleet_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -132,6 +131,14 @@ func TestFleetLifecycleIntegration_CreateAndInvitations(t *testing.T) {
 	expInv, err := mgr.CreateInvitation(t.Context(), owner)
 	if err != nil {
 		t.Fatalf("CreateInvitation expire: %v", err)
+	}
+	// Exact expires_at == now boundary must reject uniformly (and RevokeInvitation must reject too).
+	now = expInv.ExpiresAt
+	if _, err := mgr.RedeemInvitation(t.Context(), uuid.New(), expInv.InviteCode); !errors.Is(err, fleet.ErrInvitationInvalid) {
+		t.Fatalf("exact expiry boundary redeem error = %v, want ErrInvitationInvalid", err)
+	}
+	if err := mgr.RevokeInvitation(t.Context(), owner, expInv.ID); !errors.Is(err, fleet.ErrInvitationInvalid) {
+		t.Fatalf("revoke expired invitation error = %v, want ErrInvitationInvalid", err)
 	}
 	now = base.Add(7*24*time.Hour + time.Second)
 	if _, err := mgr.RedeemInvitation(t.Context(), uuid.New(), expInv.InviteCode); !errors.Is(err, fleet.ErrInvitationInvalid) {
@@ -466,7 +473,10 @@ func TestFleetLifecycleIntegration_ConcurrentOwnerAndLastMemberLeave(t *testing.
 	if err != nil {
 		t.Fatalf("CreateFleet: %v", err)
 	}
-	inv, _ := mgr.CreateInvitation(t.Context(), owner)
+	inv, err := mgr.CreateInvitation(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("CreateInvitation: %v", err)
+	}
 	member := uuid.New()
 	if _, err := mgr.RedeemInvitation(t.Context(), member, inv.InviteCode); err != nil {
 		t.Fatalf("join member: %v", err)
@@ -496,7 +506,18 @@ func TestFleetLifecycleIntegration_ConcurrentOwnerAndLastMemberLeave(t *testing.
 		errs <- mgr.LeaveFleet(t.Context(), member)
 	}()
 
-	time.Sleep(50 * time.Millisecond)
+	// Wait deterministically for the second transaction to block on the fleets row lock.
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		var waiting int
+		if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND state = 'active'`).Scan(&waiting); err != nil {
+			t.Fatalf("check lock wait: %v", err)
+		}
+		if waiting > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	gate.Release()
 	wg.Wait()
 	close(errs)
@@ -539,34 +560,102 @@ func TestFleetLifecycleIntegration_StartGoalAndSchemaConstraints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFleet: %v", err)
 	}
-	inv, _ := mgr.CreateInvitation(t.Context(), owner)
+	inv, err := mgr.CreateInvitation(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("CreateInvitation: %v", err)
+	}
 	member := uuid.New()
 	if _, err := mgr.RedeemInvitation(t.Context(), member, inv.InviteCode); err != nil {
 		t.Fatalf("join member: %v", err)
 	}
 
+	// Record contribution via Manager.RecordDailyContribution and verify FleetView ContributionCount.
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin contribution tx: %v", err)
+	}
+	contribRes, err := mgr.RecordDailyContribution(t.Context(), tx, owner, uuid.New(), base.Add(time.Hour))
+	if err != nil {
+		_ = tx.Rollback(t.Context())
+		t.Fatalf("Manager.RecordDailyContribution: %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit contribution tx: %v", err)
+	}
+	if !contribRes.Recorded || contribRes.CurrentProgress != 1 {
+		t.Fatalf("unexpected contribution result: %+v", contribRes)
+	}
+	currentView, err := mgr.GetCurrentFleet(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("GetCurrentFleet: %v", err)
+	}
+	for _, m := range currentView.Members {
+		if m.UserID == owner && m.ContributionCount != 1 {
+			t.Fatalf("owner ContributionCount = %d, want 1", m.ContributionCount)
+		}
+		if m.UserID == member && m.ContributionCount != 0 {
+			t.Fatalf("member ContributionCount = %d, want 0", m.ContributionCount)
+		}
+	}
+
+	// Exercise Manager.HandleUserDeleted directly for member departure.
+	delTx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin delete tx: %v", err)
+	}
+	if err := mgr.HandleUserDeleted(t.Context(), delTx, member); err != nil {
+		_ = delTx.Rollback(t.Context())
+		t.Fatalf("Manager.HandleUserDeleted: %v", err)
+	}
+	if err := delTx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit delete tx: %v", err)
+	}
+	if _, err := mgr.GetCurrentFleet(t.Context(), member); !errors.Is(err, fleet.ErrFleetNotFound) {
+		t.Fatalf("deleted member GetCurrentFleet = %v, want ErrFleetNotFound", err)
+	}
+
+	// Re-join a second member to verify non-owner StartGoal rejection.
+	inv2, err := mgr.CreateInvitation(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("CreateInvitation 2: %v", err)
+	}
+	member2 := uuid.New()
+	if _, err := mgr.RedeemInvitation(t.Context(), member2, inv2.InviteCode); err != nil {
+		t.Fatalf("join member2: %v", err)
+	}
+
 	// Non-owner cannot start goal; owner cannot start while one is ACTIVE.
-	if _, err := mgr.StartGoal(t.Context(), member); !errors.Is(err, fleet.ErrOwnerRequired) {
+	if _, err := mgr.StartGoal(t.Context(), member2); !errors.Is(err, fleet.ErrOwnerRequired) {
 		t.Fatalf("member StartGoal error = %v, want ErrOwnerRequired", err)
 	}
 	if _, err := mgr.StartGoal(t.Context(), owner); !errors.Is(err, fleet.ErrGoalAlreadyActive) {
 		t.Fatalf("active StartGoal error = %v, want ErrGoalAlreadyActive", err)
 	}
 
-	// Resolve current goal directly and verify owner can start next 7-day goal.
+	// Resolve current goal as FAILED and verify owner can start next 7-day goal.
 	now = base.Add(7 * 24 * time.Hour)
 	if _, err := pool.Exec(context.Background(), `UPDATE fleet_goals SET status = 'FAILED', resolved_at = $2 WHERE id = $1`, view.ActiveGoal.ID, now); err != nil {
-		t.Fatalf("resolve goal: %v", err)
+		t.Fatalf("resolve goal FAILED: %v", err)
 	}
 	next, err := mgr.StartGoal(t.Context(), owner)
 	if err != nil {
-		t.Fatalf("StartGoal after resolution: %v", err)
+		t.Fatalf("StartGoal after FAILED: %v", err)
 	}
 	if next.Status != fleet.GoalStatusActive || !next.StartsAt.Equal(now) || !next.EndsAt.Equal(now.Add(7*24*time.Hour)) {
 		t.Fatalf("unexpected next goal: %+v", next)
 	}
 
-	// Verify DB-level unique constraints (fleet_goal_rewards and fleet_goal_contributions).
+	// Resolve second goal as COMPLETED and verify owner can start next 7-day goal.
+	now = now.Add(7 * 24 * time.Hour)
+	if _, err := pool.Exec(context.Background(), `UPDATE fleet_goals SET status = 'COMPLETED', resolved_at = $2 WHERE id = $1`, next.ID, now); err != nil {
+		t.Fatalf("resolve goal COMPLETED: %v", err)
+	}
+	third, err := mgr.StartGoal(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("StartGoal after COMPLETED: %v", err)
+	}
+
+	// Verify DB-level unique constraints (fleet_goal_rewards, fleet_goal_contributions, one owner).
 	rewardUser := uuid.New()
 	_, err = pool.Exec(context.Background(), `INSERT INTO fleet_goal_rewards (fleet_goal_id, user_id, materials_reward) VALUES ($1, $2, 25)`, view.ActiveGoal.ID, rewardUser)
 	if err != nil {
@@ -578,21 +667,65 @@ func TestFleetLifecycleIntegration_StartGoalAndSchemaConstraints(t *testing.T) {
 		t.Fatalf("expected 23505 on duplicate fleet_goal_rewards, got: %v", err)
 	}
 
-	// Verify contribution uniqueness directly.
 	evID := uuid.New()
-	_, err = pool.Exec(context.Background(), `INSERT INTO fleet_goal_contributions (fleet_goal_id, user_id, event_id) VALUES ($1, $2, $3)`, next.ID, owner, evID)
+	_, err = pool.Exec(context.Background(), `INSERT INTO fleet_goal_contributions (fleet_goal_id, user_id, event_id) VALUES ($1, $2, $3)`, third.ID, owner, evID)
 	if err != nil {
 		t.Fatalf("first contribution insert: %v", err)
 	}
-	_, err = pool.Exec(context.Background(), `INSERT INTO fleet_goal_contributions (fleet_goal_id, user_id, event_id) VALUES ($1, $2, $3)`, next.ID, owner, evID)
+	_, err = pool.Exec(context.Background(), `INSERT INTO fleet_goal_contributions (fleet_goal_id, user_id, event_id) VALUES ($1, $2, $3)`, third.ID, owner, evID)
 	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
 		t.Fatalf("expected 23505 on duplicate fleet_goal_contributions, got: %v", err)
 	}
 
-	// Verify Fleet name constraint in DB rejects blank name.
-	_, err = pool.Exec(context.Background(), `INSERT INTO fleets (name, owner_user_id) VALUES ('   ', $1)`, uuid.New())
-	if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
-		t.Fatalf("expected 23514 check violation on blank fleet name, got: %v", err)
+	_, err = pool.Exec(context.Background(), `INSERT INTO fleet_members (fleet_id, user_id, role) VALUES ($1, $2, 'OWNER')`, view.Fleet.ID, uuid.New())
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		t.Fatalf("expected 23505 on second OWNER in fleet, got: %v", err)
 	}
-	_ = fmt.Sprint(next.ID)
+
+	// Verify DB CHECK constraints.
+	checkViolations := []struct {
+		name string
+		sql  string
+		args []any
+	}{
+		{
+			name: "blank fleet name",
+			sql:  `INSERT INTO fleets (name, owner_user_id) VALUES ('   ', $1)`,
+			args: []any{uuid.New()},
+		},
+		{
+			name: "max_members out of range",
+			sql:  `INSERT INTO fleets (name, owner_user_id, max_members) VALUES ('TooBig', $1, 6)`,
+			args: []any{uuid.New()},
+		},
+		{
+			name: "DISBANDED without disbanded_at",
+			sql:  `INSERT INTO fleets (name, owner_user_id, status) VALUES ('BadStatus', $1, 'DISBANDED')`,
+			args: []any{uuid.New()},
+		},
+		{
+			name: "invitation used_at without used_by",
+			sql:  `INSERT INTO fleet_invitations (fleet_id, invite_code, created_by, expires_at, used_at) VALUES ($1, 'bad-used', $2, $3, $4)`,
+			args: []any{view.Fleet.ID, owner, now.Add(time.Hour), now},
+		},
+		{
+			name: "goal ends_at <= starts_at",
+			sql:  `INSERT INTO fleet_goals (fleet_id, starts_at, ends_at) VALUES ($1, $2, $2)`,
+			args: []any{view.Fleet.ID, now},
+		},
+		{
+			name: "goal ACTIVE with resolved_at",
+			sql:  `INSERT INTO fleet_goals (fleet_id, status, starts_at, ends_at, resolved_at) VALUES ($1, 'ACTIVE', $2, $3, $2)`,
+			args: []any{view.Fleet.ID, now, now.Add(time.Hour)},
+		},
+	}
+	for _, tc := range checkViolations {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := pool.Exec(context.Background(), tc.sql, tc.args...)
+			var checkErr *pgconn.PgError
+			if !errors.As(err, &checkErr) || checkErr.Code != "23514" {
+				t.Fatalf("%s: expected 23514 check violation, got: %v", tc.name, err)
+			}
+		})
+	}
 }

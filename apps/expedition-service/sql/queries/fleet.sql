@@ -99,6 +99,7 @@ WHERE id = $1
   AND fleet_id = $2
   AND used_at IS NULL
   AND revoked_at IS NULL
+  AND expires_at > $3
 RETURNING *;
 
 -- name: RevokeAllOpenFleetInvitations :exec

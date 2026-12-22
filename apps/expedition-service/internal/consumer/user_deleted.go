@@ -15,8 +15,8 @@ import (
 
 // HandleUserDeleted applies Fleet departure, longest-tenure ownership transfer,
 // or last-member disband rules and removes the player's local ship-state cache.
-// Validation errors remain unmarked (non-retryable -> DLX); transient database
-// errors are wrapped with events.Retryable.
+// Invalid payloads and non-transient/unmarked errors fail closed (non-retryable -> DLX);
+// transient PostgreSQL/network errors are classified as retryable by pkg/events.IsRetryable.
 func HandleUserDeleted(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -32,11 +32,11 @@ func HandleUserDeleted(
 	}
 
 	if err := fleet.HandleUserDeleted(ctx, tx, uuid.UUID(userPGID.Bytes)); err != nil {
-		return classifyDBError("handle user deleted in fleet", err)
+		return fmt.Errorf("handle user deleted in fleet: %w", err)
 	}
 
 	if err := database.New(tx).DeleteShipCache(ctx, userPGID); err != nil {
-		return classifyDBError("delete ship cache", err)
+		return fmt.Errorf("delete ship cache: %w", err)
 	}
 
 	return nil

@@ -163,12 +163,3 @@ func WithClock(now func() time.Time) Option {
 		}
 	}
 }
-
-// WithInviteCodeGenerator overrides invite code generation for tests.
-func WithInviteCodeGenerator(gen func() (string, error)) Option {
-	return func(m *manager) {
-		if gen != nil {
-			m.genInviteCode = gen
-		}
-	}
-}

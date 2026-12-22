@@ -1,6 +1,7 @@
 package consumer_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -17,9 +18,6 @@ import (
 
 func TestHandleUserDeleted_ValidationAndClassification(t *testing.T) {
 	validUserID := uuid.New().String()
-	transientErr := errors.New("db unavailable")
-	constraintErr := &pgconn.PgError{Code: "23503", Message: "fk violation"}
-	dataErr := &pgconn.PgError{Code: "22P02", Message: "invalid syntax"}
 
 	tests := []struct {
 		name          string
@@ -50,14 +48,58 @@ func TestHandleUserDeleted_ValidationAndClassification(t *testing.T) {
 			wantRetryable: false,
 		},
 		{
-			name: "classifies fleet lookup transient DB error as retryable",
+			name: "classifies transient 08006 fleet error as retryable",
 			data: events.UserDeleted{
 				Version: 1,
 				UserID:  validUserID,
 			},
-			queryErr:      transientErr,
+			queryErr:      &pgconn.PgError{Code: "08006", Message: "connection failure"},
 			wantErr:       "handle user deleted in fleet",
 			wantRetryable: true,
+			wantQueryCall: 1,
+		},
+		{
+			name: "classifies 53300 fleet error as retryable",
+			data: events.UserDeleted{
+				Version: 1,
+				UserID:  validUserID,
+			},
+			queryErr:      &pgconn.PgError{Code: "53300", Message: "too many connections"},
+			wantErr:       "handle user deleted in fleet",
+			wantRetryable: true,
+			wantQueryCall: 1,
+		},
+		{
+			name: "classifies context.DeadlineExceeded fleet error as retryable",
+			data: events.UserDeleted{
+				Version: 1,
+				UserID:  validUserID,
+			},
+			queryErr:      context.DeadlineExceeded,
+			wantErr:       "handle user deleted in fleet",
+			wantRetryable: true,
+			wantQueryCall: 1,
+		},
+		{
+			name: "fails closed on unmarked fleet error",
+			data: events.UserDeleted{
+				Version: 1,
+				UserID:  validUserID,
+			},
+			queryErr:      errors.New("unexpected fleet failure"),
+			wantErr:       "handle user deleted in fleet",
+			wantRetryable: false,
+			wantQueryCall: 1,
+		},
+		{
+			name: "fails closed on non-transient 42P01 fleet SQLSTATE",
+			data: events.UserDeleted{
+				Version: 1,
+				UserID:  validUserID,
+			},
+			queryErr:      &pgconn.PgError{Code: "42P01", Message: "undefined table"},
+			wantErr:       "handle user deleted in fleet",
+			wantRetryable: false,
 			wantQueryCall: 1,
 		},
 		{
@@ -66,7 +108,7 @@ func TestHandleUserDeleted_ValidationAndClassification(t *testing.T) {
 				Version: 1,
 				UserID:  validUserID,
 			},
-			queryErr:      constraintErr,
+			queryErr:      &pgconn.PgError{Code: "23503", Message: "fk violation"},
 			wantErr:       "handle user deleted in fleet",
 			wantRetryable: false,
 			wantQueryCall: 1,
@@ -77,21 +119,34 @@ func TestHandleUserDeleted_ValidationAndClassification(t *testing.T) {
 				Version: 1,
 				UserID:  validUserID,
 			},
-			queryErr:      dataErr,
+			queryErr:      &pgconn.PgError{Code: "22P02", Message: "invalid syntax"},
 			wantErr:       "handle user deleted in fleet",
 			wantRetryable: false,
 			wantQueryCall: 1,
 		},
 		{
-			name: "classifies ship cache delete transient DB error as retryable",
+			name: "classifies ship cache delete 57P01 error as retryable",
 			data: events.UserDeleted{
 				Version: 1,
 				UserID:  validUserID,
 			},
 			queryErr:      pgx.ErrNoRows,
-			execErr:       transientErr,
+			execErr:       &pgconn.PgError{Code: "57P01", Message: "admin shutdown"},
 			wantErr:       "delete ship cache",
 			wantRetryable: true,
+			wantQueryCall: 1,
+			wantExecCall:  1,
+		},
+		{
+			name: "fails closed on ship cache delete unmarked error",
+			data: events.UserDeleted{
+				Version: 1,
+				UserID:  validUserID,
+			},
+			queryErr:      pgx.ErrNoRows,
+			execErr:       errors.New("unexpected delete failure"),
+			wantErr:       "delete ship cache",
+			wantRetryable: false,
 			wantQueryCall: 1,
 			wantExecCall:  1,
 		},
@@ -139,19 +194,25 @@ func TestNewUserDeletedHandler_InvalidUserIDRollsBack(t *testing.T) {
 		func(pgx.Tx) events.IdempotencyStore { return store },
 	)
 
-	payload, _ := json.Marshal(events.UserDeleted{
+	payload, err := json.Marshal(events.UserDeleted{
 		Version: 1,
 		UserID:  "bad-uuid",
 	})
-	envBytes, _ := json.Marshal(events.Envelope{
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	envBytes, err := json.Marshal(events.Envelope{
 		EventId:    uuid.New().String(),
 		EventType:  "user.deleted",
 		OccurredAt: time.Now().UTC(),
 		Version:    1,
 		Payload:    payload,
 	})
+	if err != nil {
+		t.Fatalf("marshal envelope: %v", err)
+	}
 
-	err := h(t.Context(), "user.deleted", envBytes)
+	err = h(t.Context(), "user.deleted", envBytes)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}

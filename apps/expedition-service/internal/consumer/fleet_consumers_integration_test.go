@@ -5,6 +5,7 @@ package consumer_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -163,8 +164,28 @@ func TestDailyCompletedIntegration_BoundariesDedupAndDeparturePreservation(t *te
 		t.Fatalf("expected progress preserved at 2 after departure, got %d", prog)
 	}
 
+	// Second member contributes, then is kicked by owner -> progress MUST be preserved at 3.
+	invKick, err := mgr.CreateInvitation(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("CreateInvitation kick: %v", err)
+	}
+	kickedMember := uuid.New()
+	if _, err := mgr.RedeemInvitation(t.Context(), kickedMember, invKick.InviteCode); err != nil {
+		t.Fatalf("RedeemInvitation kick: %v", err)
+	}
+	send(uuid.New(), kickedMember, joinAt.Add(30*time.Minute))
+	if prog, _ := readGoalProgress(t, pool, goalID); prog != 3 {
+		t.Fatalf("expected progress 3 before kick, got %d", prog)
+	}
+	if err := mgr.KickMember(t.Context(), owner, kickedMember); err != nil {
+		t.Fatalf("KickMember: %v", err)
+	}
+	if prog, _ := readGoalProgress(t, pool, goalID); prog != 3 {
+		t.Fatalf("expected progress preserved at 3 after kick, got %d", prog)
+	}
+
 	// Verify #346 non-goal: reaching target_progress (15) does NOT auto-complete or create reward rows (#354).
-	for i := 0; i < 14; i++ {
+	for i := 0; i < 13; i++ {
 		send(uuid.New(), owner, base.Add(time.Duration(3+i)*time.Hour))
 	}
 	prog, status := readGoalProgress(t, pool, goalID)
@@ -177,6 +198,17 @@ func TestDailyCompletedIntegration_BoundariesDedupAndDeparturePreservation(t *te
 	}
 	if rewardRows != 0 {
 		t.Fatalf("expected 0 fleet_goal_rewards rows in #346, got %d", rewardRows)
+	}
+
+	// Owner leaves as last member -> disbands Fleet and transitions goal to FAILED.
+	// Late daily.completed arriving after FAILED must be acked cleanly without changing progress.
+	if err := mgr.LeaveFleet(t.Context(), owner); err != nil {
+		t.Fatalf("owner LeaveFleet disband: %v", err)
+	}
+	send(uuid.New(), owner, base.Add(20*time.Hour))
+	progAfterFail, statusAfterFail := readGoalProgress(t, pool, goalID)
+	if progAfterFail != 16 || statusAfterFail != fleet.GoalStatusFailed {
+		t.Fatalf("expected progress=16 status=FAILED after late event post-disband, got %d/%s", progAfterFail, statusAfterFail)
 	}
 }
 
@@ -309,23 +341,53 @@ func TestUserDeletedIntegration_CacheTransferDisbandAndRace(t *testing.T) {
 		fleet.WithClock(func() time.Time { return now }),
 	)
 
-	owner, oldest, newest := uuid.New(), uuid.New(), uuid.New()
+	owner, oldest, newest, noCacheMember := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	seedUser(owner)
 	seedUser(oldest)
 	seedUser(newest)
+	// Intentionally do NOT seed user_ship_state_cache for noCacheMember.
 
-	view, _ := mgr.CreateFleet(t.Context(), owner, "Doomed Fleet")
-	inv1, _ := mgr.CreateInvitation(t.Context(), owner)
+	view, err := mgr.CreateFleet(t.Context(), owner, "Doomed Fleet")
+	if err != nil {
+		t.Fatalf("CreateFleet: %v", err)
+	}
+	inv1, err := mgr.CreateInvitation(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("CreateInvitation 1: %v", err)
+	}
 	now = base.Add(time.Minute)
 	if _, err := mgr.RedeemInvitation(t.Context(), oldest, inv1.InviteCode); err != nil {
 		t.Fatalf("join oldest: %v", err)
 	}
-	inv2, _ := mgr.CreateInvitation(t.Context(), owner)
+	inv2, err := mgr.CreateInvitation(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("CreateInvitation 2: %v", err)
+	}
 	now = base.Add(2 * time.Minute)
 	if _, err := mgr.RedeemInvitation(t.Context(), newest, inv2.InviteCode); err != nil {
 		t.Fatalf("join newest: %v", err)
 	}
-	openInv, _ := mgr.CreateInvitation(t.Context(), owner)
+	inv3, err := mgr.CreateInvitation(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("CreateInvitation 3: %v", err)
+	}
+	if _, err := mgr.RedeemInvitation(t.Context(), noCacheMember, inv3.InviteCode); err != nil {
+		t.Fatalf("join noCacheMember: %v", err)
+	}
+	openInv, err := mgr.CreateInvitation(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("CreateInvitation open: %v", err)
+	}
+
+	// Delete Fleet member who has no user_ship_state_cache row -> removes cleanly without error.
+	if err := delHandler(t.Context(), "user.deleted", marshalEnvelopeAt(t, uuid.New(), "user.deleted", base.Add(2*time.Minute+30*time.Second), events.UserDeleted{
+		Version: 1, UserID: noCacheMember.String(),
+	})); err != nil {
+		t.Fatalf("delete member without ship cache: %v", err)
+	}
+	if _, err := mgr.GetCurrentFleet(t.Context(), noCacheMember); !errors.Is(err, fleet.ErrFleetNotFound) {
+		t.Fatalf("expected noCacheMember removed from fleet, got %v", err)
+	}
 
 	// Delete owner -> oldest becomes OWNER, owner's ship cache removed.
 	if err := delHandler(t.Context(), "user.deleted", marshalEnvelopeAt(t, uuid.New(), "user.deleted", base.Add(3*time.Minute), events.UserDeleted{
@@ -396,7 +458,7 @@ func TestUserDeletedIntegration_CacheTransferDisbandAndRace(t *testing.T) {
 	if _, ok := readCacheRow(t, pool, oldest); ok {
 		t.Fatal("expected oldest ship cache deleted")
 	}
-	if _, err := mgr.RedeemInvitation(t.Context(), uuid.New(), openInv.InviteCode); err != fleet.ErrInvitationInvalid {
+	if _, err := mgr.RedeemInvitation(t.Context(), uuid.New(), openInv.InviteCode); !errors.Is(err, fleet.ErrInvitationInvalid) {
 		t.Fatalf("expected open invite revoked on disband, got %v", err)
 	}
 	// Progress preserved even when goal transitioned to FAILED on disband.

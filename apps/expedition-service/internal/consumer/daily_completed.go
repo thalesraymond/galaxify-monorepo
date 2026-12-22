@@ -14,8 +14,8 @@ import (
 
 // HandleDailyCompleted attributes an eligible daily.completed event to the
 // player's active Fleet goal using env.OccurredAt and membership-at-completion rules.
-// Validation errors remain unmarked (non-retryable -> DLX); transient database
-// errors are wrapped with events.Retryable.
+// Invalid payloads and non-transient/unmarked errors fail closed (non-retryable -> DLX);
+// transient PostgreSQL/network errors are classified as retryable by pkg/events.IsRetryable.
 func HandleDailyCompleted(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -36,6 +36,9 @@ func HandleDailyCompleted(
 	if err != nil {
 		return fmt.Errorf("invalid user_id %q: %w", data.UserID, err)
 	}
+	if _, err := sharedhttp.ParseUUID(data.DailyID); err != nil {
+		return fmt.Errorf("invalid daily_id %q: %w", data.DailyID, err)
+	}
 
 	if _, err := fleet.RecordDailyContribution(
 		ctx,
@@ -44,7 +47,7 @@ func HandleDailyCompleted(
 		uuid.UUID(eventPGID.Bytes),
 		env.OccurredAt.UTC(),
 	); err != nil {
-		return classifyDBError("record fleet daily contribution", err)
+		return fmt.Errorf("record fleet daily contribution: %w", err)
 	}
 
 	return nil

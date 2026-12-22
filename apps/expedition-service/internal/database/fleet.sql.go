@@ -655,6 +655,7 @@ WHERE id = $1
   AND fleet_id = $2
   AND used_at IS NULL
   AND revoked_at IS NULL
+  AND expires_at > $3
 RETURNING id, fleet_id, invite_code, created_by, expires_at, used_at, used_by, revoked_at, created_at
 `
 

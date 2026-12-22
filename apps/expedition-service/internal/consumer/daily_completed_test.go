@@ -70,9 +70,7 @@ func TestHandleDailyCompleted_ValidationAndClassification(t *testing.T) {
 	now := time.Now().UTC()
 	validEventID := uuid.New().String()
 	validUserID := uuid.New().String()
-	transientErr := errors.New("connection reset")
-	constraintErr := &pgconn.PgError{Code: "23505", Message: "duplicate key"}
-	dataErr := &pgconn.PgError{Code: "22P02", Message: "invalid input syntax"}
+	validDailyID := uuid.New().String()
 
 	tests := []struct {
 		name          string
@@ -89,6 +87,7 @@ func TestHandleDailyCompleted_ValidationAndClassification(t *testing.T) {
 			data: events.DailyCompleted{
 				Version: 2,
 				UserID:  validUserID,
+				DailyID: validDailyID,
 			},
 			wantErr:       "unsupported daily.completed version",
 			wantRetryable: false,
@@ -99,6 +98,7 @@ func TestHandleDailyCompleted_ValidationAndClassification(t *testing.T) {
 			data: events.DailyCompleted{
 				Version: 1,
 				UserID:  validUserID,
+				DailyID: validDailyID,
 			},
 			wantErr:       "invalid event_id",
 			wantRetryable: false,
@@ -109,6 +109,7 @@ func TestHandleDailyCompleted_ValidationAndClassification(t *testing.T) {
 			data: events.DailyCompleted{
 				Version: 1,
 				UserID:  validUserID,
+				DailyID: validDailyID,
 			},
 			wantErr:       "missing occurred_at",
 			wantRetryable: false,
@@ -119,20 +120,98 @@ func TestHandleDailyCompleted_ValidationAndClassification(t *testing.T) {
 			data: events.DailyCompleted{
 				Version: 1,
 				UserID:  "bad-user-id",
+				DailyID: validDailyID,
 			},
 			wantErr:       "invalid user_id",
 			wantRetryable: false,
 		},
 		{
-			name: "classifies transient DB error as retryable",
+			name: "rejects invalid daily_id UUID as non-retryable",
 			env:  newDailyCompletedEnvelope(validEventID, now),
 			data: events.DailyCompleted{
 				Version: 1,
 				UserID:  validUserID,
+				DailyID: "bad-daily-id",
 			},
-			queryErr:      transientErr,
+			wantErr:       "invalid daily_id",
+			wantRetryable: false,
+		},
+		{
+			name: "classifies transient 08006 connection error as retryable",
+			env:  newDailyCompletedEnvelope(validEventID, now),
+			data: events.DailyCompleted{
+				Version: 1,
+				UserID:  validUserID,
+				DailyID: validDailyID,
+			},
+			queryErr:      &pgconn.PgError{Code: "08006", Message: "connection failure"},
 			wantErr:       "record fleet daily contribution",
 			wantRetryable: true,
+			wantQueryCall: true,
+		},
+		{
+			name: "classifies 40001 serialization failure as retryable",
+			env:  newDailyCompletedEnvelope(validEventID, now),
+			data: events.DailyCompleted{
+				Version: 1,
+				UserID:  validUserID,
+				DailyID: validDailyID,
+			},
+			queryErr:      &pgconn.PgError{Code: "40001", Message: "serialization failure"},
+			wantErr:       "record fleet daily contribution",
+			wantRetryable: true,
+			wantQueryCall: true,
+		},
+		{
+			name: "classifies 40P01 deadlock as retryable",
+			env:  newDailyCompletedEnvelope(validEventID, now),
+			data: events.DailyCompleted{
+				Version: 1,
+				UserID:  validUserID,
+				DailyID: validDailyID,
+			},
+			queryErr:      &pgconn.PgError{Code: "40P01", Message: "deadlock detected"},
+			wantErr:       "record fleet daily contribution",
+			wantRetryable: true,
+			wantQueryCall: true,
+		},
+		{
+			name: "classifies context.DeadlineExceeded as retryable",
+			env:  newDailyCompletedEnvelope(validEventID, now),
+			data: events.DailyCompleted{
+				Version: 1,
+				UserID:  validUserID,
+				DailyID: validDailyID,
+			},
+			queryErr:      context.DeadlineExceeded,
+			wantErr:       "record fleet daily contribution",
+			wantRetryable: true,
+			wantQueryCall: true,
+		},
+		{
+			name: "fails closed on unmarked domain error",
+			env:  newDailyCompletedEnvelope(validEventID, now),
+			data: events.DailyCompleted{
+				Version: 1,
+				UserID:  validUserID,
+				DailyID: validDailyID,
+			},
+			queryErr:      errors.New("unexpected error"),
+			wantErr:       "record fleet daily contribution",
+			wantRetryable: false,
+			wantQueryCall: true,
+		},
+		{
+			name: "fails closed on non-transient 42P01 SQLSTATE",
+			env:  newDailyCompletedEnvelope(validEventID, now),
+			data: events.DailyCompleted{
+				Version: 1,
+				UserID:  validUserID,
+				DailyID: validDailyID,
+			},
+			queryErr:      &pgconn.PgError{Code: "42P01", Message: "undefined table"},
+			wantErr:       "record fleet daily contribution",
+			wantRetryable: false,
 			wantQueryCall: true,
 		},
 		{
@@ -141,8 +220,9 @@ func TestHandleDailyCompleted_ValidationAndClassification(t *testing.T) {
 			data: events.DailyCompleted{
 				Version: 1,
 				UserID:  validUserID,
+				DailyID: validDailyID,
 			},
-			queryErr:      constraintErr,
+			queryErr:      &pgconn.PgError{Code: "23505", Message: "duplicate key"},
 			wantErr:       "record fleet daily contribution",
 			wantRetryable: false,
 			wantQueryCall: true,
@@ -153,8 +233,9 @@ func TestHandleDailyCompleted_ValidationAndClassification(t *testing.T) {
 			data: events.DailyCompleted{
 				Version: 1,
 				UserID:  validUserID,
+				DailyID: validDailyID,
 			},
-			queryErr:      dataErr,
+			queryErr:      &pgconn.PgError{Code: "22P02", Message: "invalid input syntax"},
 			wantErr:       "record fleet daily contribution",
 			wantRetryable: false,
 			wantQueryCall: true,
@@ -165,6 +246,7 @@ func TestHandleDailyCompleted_ValidationAndClassification(t *testing.T) {
 			data: events.DailyCompleted{
 				Version: 1,
 				UserID:  validUserID,
+				DailyID: validDailyID,
 			},
 			queryErr:      pgx.ErrNoRows,
 			wantQueryCall: true,
@@ -221,17 +303,24 @@ func TestNewDailyCompletedHandler_FastFailAndDuplicate(t *testing.T) {
 			fakeTxStarter{tx: tx},
 			func(pgx.Tx) events.IdempotencyStore { return store },
 		)
-		payload, _ := json.Marshal(events.DailyCompleted{
+		payload, err := json.Marshal(events.DailyCompleted{
 			Version: 1,
 			UserID:  uuid.New().String(),
+			DailyID: uuid.New().String(),
 		})
-		envBytes, _ := json.Marshal(events.Envelope{
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		envBytes, err := json.Marshal(events.Envelope{
 			EventId:    uuid.New().String(),
 			EventType:  "daily.completed",
 			OccurredAt: time.Now().UTC(),
 			Version:    1,
 			Payload:    payload,
 		})
+		if err != nil {
+			t.Fatalf("marshal envelope: %v", err)
+		}
 
 		if err := h(t.Context(), "daily.completed", envBytes); err != nil {
 			t.Fatalf("duplicate handler error = %v", err)
