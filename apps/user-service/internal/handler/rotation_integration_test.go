@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/account"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/handler"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/keys"
@@ -146,15 +147,9 @@ func newUserServiceReplica(t *testing.T, pool *pgxpool.Pool, cfg replicaConfig) 
 	handler.NewSessionHandler(sessionMgr, tokenIssuer, cfg.logger).RegisterRoutes(mux)
 	handler.NewJWKSHandler(keyring, cfg.logger).RegisterRoutes(mux)
 
+	accountMgr := account.NewManager(db, pool, func(tx pgx.Tx) account.Store { return database.New(tx) })
 	authHandshake := sharedhttp.NewAuthHandshake(keyring)
-	handler.NewMeHandler(
-		db,
-		pool,
-		func(tx pgx.Tx) handler.MeStore { return database.New(tx) },
-		sessionMgr,
-		authHandshake,
-		cfg.logger,
-	).RegisterMeRoutes(mux)
+	handler.NewMeHandler(accountMgr, sessionMgr, authHandshake, cfg.logger).RegisterMeRoutes(mux)
 
 	srv := httptest.NewServer(sharedhttp.RequestIDMiddleware(mux))
 	r := &userServiceReplica{
