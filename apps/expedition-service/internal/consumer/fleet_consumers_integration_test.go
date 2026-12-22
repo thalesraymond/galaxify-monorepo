@@ -227,11 +227,20 @@ func TestDailyCompletedIntegration_CrossFleetSwitchNoDoubleCounting(t *testing.T
 	)
 
 	owner1, owner2, traveler := uuid.New(), uuid.New(), uuid.New()
-	f1, _ := mgr.CreateFleet(t.Context(), owner1, "Fleet One")
-	f2, _ := mgr.CreateFleet(t.Context(), owner2, "Fleet Two")
+	f1, err := mgr.CreateFleet(t.Context(), owner1, "Fleet One")
+	if err != nil {
+		t.Fatalf("CreateFleet One: %v", err)
+	}
+	f2, err := mgr.CreateFleet(t.Context(), owner2, "Fleet Two")
+	if err != nil {
+		t.Fatalf("CreateFleet Two: %v", err)
+	}
 
 	// Traveler joins Fleet One at base.
-	inv1, _ := mgr.CreateInvitation(t.Context(), owner1)
+	inv1, err := mgr.CreateInvitation(t.Context(), owner1)
+	if err != nil {
+		t.Fatalf("CreateInvitation Fleet One: %v", err)
+	}
 	if _, err := mgr.RedeemInvitation(t.Context(), traveler, inv1.InviteCode); err != nil {
 		t.Fatalf("join Fleet One: %v", err)
 	}
@@ -255,7 +264,10 @@ func TestDailyCompletedIntegration_CrossFleetSwitchNoDoubleCounting(t *testing.T
 		t.Fatalf("leave Fleet One: %v", err)
 	}
 	now = base.Add(4 * time.Hour)
-	inv2, _ := mgr.CreateInvitation(t.Context(), owner2)
+	inv2, err := mgr.CreateInvitation(t.Context(), owner2)
+	if err != nil {
+		t.Fatalf("CreateInvitation Fleet Two: %v", err)
+	}
 	if _, err := mgr.RedeemInvitation(t.Context(), traveler, inv2.InviteCode); err != nil {
 		t.Fatalf("join Fleet Two: %v", err)
 	}

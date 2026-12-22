@@ -364,8 +364,11 @@ uniform `ErrInvitationInvalid`, longest-tenure owner transfer with
 disband transitioning `ACTIVE` goal to `FAILED` and revoking open invites,
 `KickMember` authorization, `StartGoal`), and idempotent `user.deleted` and
 `daily.completed` consumers wired in `apps/expedition-service/main.go` with
-#325 retry classification (`events.Retryable` for transient DB errors,
-non-retryable for invalid payloads/`22xxx`/`23xxx`). Goal completion, reward
+fail-closed ADR-0018 retry classification (consumers return plain wrapped
+errors and rely on `pkg/events.IsRetryable` so only transient SQLSTATEs,
+`context.DeadlineExceeded`, `net.Error`, and explicit
+`fleet.ErrConcurrentMembershipChange` retry while invalid payloads, unmarked
+errors, and non-transient SQLSTATEs fail closed to DLX). Goal completion, reward
 staging, `fleet.goal_resolved`/`fleet.reward_granted` events, and expiry sweep
 remain deferred to #354; HTTP handlers, OpenAPI, and frontend UI remain
 deferred to #357.

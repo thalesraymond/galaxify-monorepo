@@ -26,4 +26,8 @@ var (
 
 	// ErrCannotKickSelf indicates an owner attempted to kick themselves.
 	ErrCannotKickSelf = errors.New("cannot kick yourself from fleet")
+
+	// ErrConcurrentMembershipChange indicates the player's Fleet membership kept
+	// changing across lock retries and callers should retry the operation.
+	ErrConcurrentMembershipChange = errors.New("fleet membership changed concurrently during lock")
 )

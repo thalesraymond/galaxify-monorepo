@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/thalesraymond/galaxify-monorepo/apps/expedition-service/internal/consumer"
+	"github.com/thalesraymond/galaxify-monorepo/apps/expedition-service/internal/fleet"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 )
 
@@ -46,6 +47,17 @@ func TestHandleUserDeleted_ValidationAndClassification(t *testing.T) {
 			},
 			wantErr:       "invalid user_id",
 			wantRetryable: false,
+		},
+		{
+			name: "classifies ErrConcurrentMembershipChange as retryable",
+			data: events.UserDeleted{
+				Version: 1,
+				UserID:  validUserID,
+			},
+			queryErr:      fleet.ErrConcurrentMembershipChange,
+			wantErr:       "handle user deleted in fleet",
+			wantRetryable: true,
+			wantQueryCall: 1,
 		},
 		{
 			name: "classifies transient 08006 fleet error as retryable",

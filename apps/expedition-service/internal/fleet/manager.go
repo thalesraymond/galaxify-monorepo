@@ -620,7 +620,19 @@ func lockActiveFleetForMember(
 		}
 
 		fleetRow, err := store.GetFleetByIDForUpdate(ctx, initialMember.FleetID)
-		if errors.Is(err, pgx.ErrNoRows) || fleetRow.Status != StatusActive {
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && fleetRow.Status != StatusActive) {
+			// Re-read membership in case the Fleet was disbanded and the player
+			// concurrently joined a different Fleet before this lock completed.
+			currentMember, reErr := store.GetFleetMemberByUser(ctx, pgUserID)
+			if errors.Is(reErr, pgx.ErrNoRows) {
+				return database.Fleet{}, database.FleetMember{}, ErrFleetNotFound
+			}
+			if reErr != nil {
+				return database.Fleet{}, database.FleetMember{}, fmt.Errorf("re-read fleet membership after missing/inactive fleet: %w", reErr)
+			}
+			if currentMember.FleetID != initialMember.FleetID {
+				continue
+			}
 			return database.Fleet{}, database.FleetMember{}, ErrFleetNotFound
 		}
 		if err != nil {
@@ -645,7 +657,7 @@ func lockActiveFleetForMember(
 		}
 		return fleetRow, memberRow, nil
 	}
-	return database.Fleet{}, database.FleetMember{}, fmt.Errorf("fleet membership changed concurrently during lock")
+	return database.Fleet{}, database.FleetMember{}, ErrConcurrentMembershipChange
 }
 
 func loadFleetViewForUser(ctx context.Context, store Store, userID uuid.UUID) (FleetView, error) {

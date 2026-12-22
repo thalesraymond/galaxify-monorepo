@@ -2,6 +2,7 @@ package consumer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -16,7 +17,8 @@ import (
 // HandleUserDeleted applies Fleet departure, longest-tenure ownership transfer,
 // or last-member disband rules and removes the player's local ship-state cache.
 // Invalid payloads and non-transient/unmarked errors fail closed (non-retryable -> DLX);
-// transient PostgreSQL/network errors are classified as retryable by pkg/events.IsRetryable.
+// transient PostgreSQL/network errors are classified as retryable by pkg/events.IsRetryable,
+// and fleet.ErrConcurrentMembershipChange is explicitly wrapped with events.Retryable.
 func HandleUserDeleted(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -32,6 +34,9 @@ func HandleUserDeleted(
 	}
 
 	if err := fleet.HandleUserDeleted(ctx, tx, uuid.UUID(userPGID.Bytes)); err != nil {
+		if errors.Is(err, fleet.ErrConcurrentMembershipChange) {
+			return events.Retryable(fmt.Errorf("handle user deleted in fleet: %w", err))
+		}
 		return fmt.Errorf("handle user deleted in fleet: %w", err)
 	}
 

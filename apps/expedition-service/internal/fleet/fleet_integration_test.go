@@ -140,6 +140,13 @@ func TestFleetLifecycleIntegration_CreateAndInvitations(t *testing.T) {
 	if err := mgr.RevokeInvitation(t.Context(), owner, expInv.ID); !errors.Is(err, fleet.ErrInvitationInvalid) {
 		t.Fatalf("revoke expired invitation error = %v, want ErrInvitationInvalid", err)
 	}
+	var expUnburned bool
+	if err := pool.QueryRow(context.Background(), `SELECT revoked_at IS NULL AND used_at IS NULL FROM fleet_invitations WHERE id = $1`, expInv.ID).Scan(&expUnburned); err != nil {
+		t.Fatalf("check expired invitation row: %v", err)
+	}
+	if !expUnburned {
+		t.Fatal("failed redeem/revoke on expired invitation must leave revoked_at and used_at NULL")
+	}
 	now = base.Add(7*24*time.Hour + time.Second)
 	if _, err := mgr.RedeemInvitation(t.Context(), uuid.New(), expInv.InviteCode); !errors.Is(err, fleet.ErrInvitationInvalid) {
 		t.Fatalf("expired code error = %v, want ErrInvitationInvalid", err)
@@ -357,15 +364,24 @@ func TestFleetLifecycleIntegration_OwnerTransferTieBreakAndDisband(t *testing.T)
 		u1, u2 = u2, u1
 	}
 	now = base.Add(time.Minute)
-	inv1, _ := mgr.CreateInvitation(t.Context(), owner)
+	inv1, err := mgr.CreateInvitation(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("CreateInvitation u1: %v", err)
+	}
 	if _, err := mgr.RedeemInvitation(t.Context(), u1, inv1.InviteCode); err != nil {
 		t.Fatalf("join u1: %v", err)
 	}
-	inv2, _ := mgr.CreateInvitation(t.Context(), owner)
+	inv2, err := mgr.CreateInvitation(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("CreateInvitation u2: %v", err)
+	}
 	if _, err := mgr.RedeemInvitation(t.Context(), u2, inv2.InviteCode); err != nil {
 		t.Fatalf("join u2: %v", err)
 	}
-	openInv, _ := mgr.CreateInvitation(t.Context(), owner)
+	openInv, err := mgr.CreateInvitation(t.Context(), owner)
+	if err != nil {
+		t.Fatalf("CreateInvitation open: %v", err)
+	}
 
 	// Owner leaves -> u1 (lowest UUID at tied joined_at) becomes OWNER.
 	now = base.Add(2 * time.Minute)
@@ -508,15 +524,20 @@ func TestFleetLifecycleIntegration_ConcurrentOwnerAndLastMemberLeave(t *testing.
 
 	// Wait deterministically for the second transaction to block on the fleets row lock.
 	waitDeadline := time.Now().Add(2 * time.Second)
+	locked := false
 	for time.Now().Before(waitDeadline) {
 		var waiting int
 		if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND state = 'active'`).Scan(&waiting); err != nil {
 			t.Fatalf("check lock wait: %v", err)
 		}
 		if waiting > 0 {
+			locked = true
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	if !locked {
+		t.Fatal("timed out waiting for second LeaveFleet to block on fleets row lock")
 	}
 	gate.Release()
 	wg.Wait()
@@ -589,6 +610,9 @@ func TestFleetLifecycleIntegration_StartGoalAndSchemaConstraints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCurrentFleet: %v", err)
 	}
+	if len(currentView.Members) != 2 {
+		t.Fatalf("expected 2 members in FleetView, got %d", len(currentView.Members))
+	}
 	for _, m := range currentView.Members {
 		if m.UserID == owner && m.ContributionCount != 1 {
 			t.Fatalf("owner ContributionCount = %d, want 1", m.ContributionCount)
@@ -653,6 +677,9 @@ func TestFleetLifecycleIntegration_StartGoalAndSchemaConstraints(t *testing.T) {
 	third, err := mgr.StartGoal(t.Context(), owner)
 	if err != nil {
 		t.Fatalf("StartGoal after COMPLETED: %v", err)
+	}
+	if third.Status != fleet.GoalStatusActive || !third.StartsAt.Equal(now) || !third.EndsAt.Equal(now.Add(7*24*time.Hour)) {
+		t.Fatalf("unexpected third goal: %+v", third)
 	}
 
 	// Verify DB-level unique constraints (fleet_goal_rewards, fleet_goal_contributions, one owner).
