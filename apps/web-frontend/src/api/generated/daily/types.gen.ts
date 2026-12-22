@@ -13,6 +13,27 @@ export type Difficulty = 'EASY' | 'MEDIUM' | 'HARD';
 
 export type DailyStatus = 'PENDING' | 'COMPLETED' | 'MISSED';
 
+export type DailyHistoryStatus = 'COMPLETED' | 'MISSED' | 'SKIPPED';
+
+export type ActivateSafeOrbitRequest = {
+    /**
+     * Optional RFC3339 end instant; must be at least 1 hour from activation time.
+     */
+    ends_at?: string | null;
+};
+
+export type SafeOrbitInterval = {
+    id: string;
+    user_id: string;
+    starts_at: string;
+    ends_at: string | null;
+};
+
+export type SafeOrbitResponse = {
+    active: boolean;
+    interval: SafeOrbitInterval | null;
+};
+
 /**
  * A `YYYY-MM-DD` date or an RFC3339 date-time.
  */
@@ -121,7 +142,7 @@ export type DailyHistory = {
      * Local occurrence wall-clock time derived from `due_date` in `time_zone`.
      */
     due_local_time: ClockTime;
-    status: DailyStatus;
+    status: DailyHistoryStatus;
     completed_at: string | null;
     missed_at: string | null;
     archived_at: string;
@@ -375,6 +396,10 @@ export type DailyHistoryData = {
          * Page size. Defaults to 20; values above 100 are rejected.
          */
         limit?: number;
+        /**
+         * Optional filter to return only history rows with the given outcome.
+         */
+        status?: DailyHistoryStatus;
     };
     url: '/dailies/history';
 };
@@ -671,3 +696,144 @@ export type DailyCompleteResponses = {
 };
 
 export type DailyCompleteResponse = DailyCompleteResponses[keyof DailyCompleteResponses];
+
+export type SafeOrbitGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Optional correlation ID; a UUID v4 is generated when absent.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/safe-orbit';
+};
+
+export type SafeOrbitGetErrors = {
+    /**
+     * Request is not authenticated. Codes: AUTH_MISSING_HEADER, AUTH_INVALID_TOKEN, AUTH_MISSING_KID, AUTH_UNKNOWN_KID.
+     */
+    401: ErrorResponse;
+    /**
+     * Unexpected server error. Code INTERNAL_ERROR.
+     */
+    500: ErrorResponse;
+    /**
+     * Any error not covered by a more specific response.
+     */
+    default: ErrorResponse;
+};
+
+export type SafeOrbitGetError = SafeOrbitGetErrors[keyof SafeOrbitGetErrors];
+
+export type SafeOrbitGetResponses = {
+    /**
+     * Current Safe Orbit state.
+     */
+    200: SafeOrbitResponse;
+};
+
+export type SafeOrbitGetResponse = SafeOrbitGetResponses[keyof SafeOrbitGetResponses];
+
+export type SafeOrbitActivateData = {
+    body?: ActivateSafeOrbitRequest;
+    headers?: {
+        /**
+         * Optional correlation ID; a UUID v4 is generated when absent.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/safe-orbit';
+};
+
+export type SafeOrbitActivateErrors = {
+    /**
+     * Request is not authenticated. Codes: AUTH_MISSING_HEADER, AUTH_INVALID_TOKEN, AUTH_MISSING_KID, AUTH_UNKNOWN_KID.
+     */
+    401: ErrorResponse;
+    /**
+     * Safe Orbit is already active. Code SAFE_ORBIT_ALREADY_ACTIVE.
+     */
+    409: ErrorResponse;
+    /**
+     * Request validation failed. `details.field_errors` is populated; the malformed-JSON field is `body`.
+     */
+    422: ErrorResponse;
+    /**
+     * Unexpected server error. Code INTERNAL_ERROR.
+     */
+    500: ErrorResponse;
+    /**
+     * Service-specific retryable not-ready error while the Player's Daily state provisions. Code DAILY_PLAYER_NOT_READY; retry after provisioning.
+     */
+    503: ErrorResponse;
+    /**
+     * Any error not covered by a more specific response.
+     */
+    default: ErrorResponse;
+};
+
+export type SafeOrbitActivateError = SafeOrbitActivateErrors[keyof SafeOrbitActivateErrors];
+
+export type SafeOrbitActivateResponses = {
+    /**
+     * Safe Orbit activated.
+     */
+    201: SafeOrbitResponse;
+};
+
+export type SafeOrbitActivateResponse = SafeOrbitActivateResponses[keyof SafeOrbitActivateResponses];
+
+export type SafeOrbitExitData = {
+    body?: never;
+    headers?: {
+        /**
+         * Optional correlation ID; a UUID v4 is generated when absent.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/safe-orbit/exit';
+};
+
+export type SafeOrbitExitErrors = {
+    /**
+     * Request is not authenticated. Codes: AUTH_MISSING_HEADER, AUTH_INVALID_TOKEN, AUTH_MISSING_KID, AUTH_UNKNOWN_KID.
+     */
+    401: ErrorResponse;
+    /**
+     * No active Safe Orbit interval exists. Code SAFE_ORBIT_NOT_ACTIVE.
+     */
+    404: ErrorResponse;
+    /**
+     * Safe Orbit cannot exit before its 1-hour minimum duration. Code SAFE_ORBIT_MIN_DURATION.
+     */
+    409: ErrorResponse;
+    /**
+     * Unexpected server error. Code INTERNAL_ERROR.
+     */
+    500: ErrorResponse;
+    /**
+     * Service-specific retryable not-ready error while the Player's Daily state provisions. Code DAILY_PLAYER_NOT_READY; retry after provisioning.
+     */
+    503: ErrorResponse;
+    /**
+     * Any error not covered by a more specific response.
+     */
+    default: ErrorResponse;
+};
+
+export type SafeOrbitExitError = SafeOrbitExitErrors[keyof SafeOrbitExitErrors];
+
+export type SafeOrbitExitResponses = {
+    /**
+     * Safe Orbit exited.
+     */
+    200: SafeOrbitResponse;
+};
+
+export type SafeOrbitExitResponse = SafeOrbitExitResponses[keyof SafeOrbitExitResponses];

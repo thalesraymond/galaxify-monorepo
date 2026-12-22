@@ -19,6 +19,28 @@ export const zDailyStatus = z.enum([
     'MISSED'
 ]);
 
+export const zDailyHistoryStatus = z.enum([
+    'COMPLETED',
+    'MISSED',
+    'SKIPPED'
+]);
+
+export const zActivateSafeOrbitRequest = z.object({
+    ends_at: z.iso.datetime().nullish()
+});
+
+export const zSafeOrbitInterval = z.object({
+    id: z.uuid(),
+    user_id: z.uuid(),
+    starts_at: z.iso.datetime(),
+    ends_at: z.iso.datetime().nullable()
+});
+
+export const zSafeOrbitResponse = z.object({
+    active: z.boolean(),
+    interval: zSafeOrbitInterval.nullable()
+});
+
 /**
  * A `YYYY-MM-DD` date or an RFC3339 date-time.
  */
@@ -81,7 +103,7 @@ export const zDailyHistory = z.object({
     time_zone: z.string(),
     due_local_date: z.iso.date(),
     due_local_time: zClockTime,
-    status: zDailyStatus,
+    status: zDailyHistoryStatus,
     completed_at: z.iso.datetime().nullable(),
     missed_at: z.iso.datetime().nullable(),
     archived_at: z.iso.datetime()
@@ -194,7 +216,8 @@ export const zDailyHistoryHeaders = z.object({
 
 export const zDailyHistoryQuery = z.object({
     cursor: z.string().optional(),
-    limit: z.int().gte(1).lte(100).optional()
+    limit: z.int().gte(1).lte(100).optional(),
+    status: zDailyHistoryStatus.optional()
 });
 
 /**
@@ -264,3 +287,32 @@ export const zDailyCompletePath = z.object({
  * The completed Daily with its awarded-material effect.
  */
 export const zDailyCompleteResponse = zDailyCompletion;
+
+export const zSafeOrbitGetHeaders = z.object({
+    'X-Request-Id': z.uuid().optional()
+});
+
+/**
+ * Current Safe Orbit state.
+ */
+export const zSafeOrbitGetResponse = zSafeOrbitResponse;
+
+export const zSafeOrbitActivateBody = zActivateSafeOrbitRequest;
+
+export const zSafeOrbitActivateHeaders = z.object({
+    'X-Request-Id': z.uuid().optional()
+});
+
+/**
+ * Safe Orbit activated.
+ */
+export const zSafeOrbitActivateResponse = zSafeOrbitResponse;
+
+export const zSafeOrbitExitHeaders = z.object({
+    'X-Request-Id': z.uuid().optional()
+});
+
+/**
+ * Safe Orbit exited.
+ */
+export const zSafeOrbitExitResponse = zSafeOrbitResponse;
