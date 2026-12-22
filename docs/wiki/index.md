@@ -155,8 +155,11 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
   unique-constraint translation, and transactional `user.created`/`user.deleted`
   outbox staging with request-ID and W3C trace propagation. Registration and
   `/users/me` handlers depend on narrow handler-owned interfaces
-  (`AccountRegistrar`, `AccountService`); `session` and `verification`
-  boundaries remained unchanged.
+  (`AccountRegistrar`, `AccountService`), with `pgtype.UUID` retained in those
+  files strictly for out-of-scope `SignupVerifier` and `PasswordChanger` (Q2);
+  `session` and `verification` boundaries remained unchanged. `PATCH /users/me`
+  intentionally aligns missing-row handling (`ErrNotFound`) to `401 AUTH_INVALID_TOKEN`
+  matching `GET /users/me` and the OpenAPI contract.
 - [Downstream reconciliation](subsystems/downstream-reconciliation.md) —
   On 2026-11-01, navigation pointers mapped the coordinator, public hook, and
   the Daily, repair, launch, and reward adapters through the reviewed SHA. On

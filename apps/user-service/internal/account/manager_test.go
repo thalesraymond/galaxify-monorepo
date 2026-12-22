@@ -113,12 +113,20 @@ func tracedRequestContext(reqID string) context.Context {
 	return telemetry.ExtractTraceContext(ctx, testTraceparent, testTracestate)
 }
 
+func withHashPassword(t *testing.T, fn func(string) (string, error)) {
+	t.Helper()
+	prev := hashPassword
+	hashPassword = fn
+	t.Cleanup(func() { hashPassword = prev })
+}
+
 func TestManager_Get(t *testing.T) {
 	userID := uuid.New()
 	pgID := pgtype.UUID{Bytes: userID, Valid: true}
 	createdAt := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	updatedAt := time.Date(2026, 9, 2, 12, 0, 0, 0, time.UTC)
 	verifiedAt := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	storeErr := errors.New("database down")
 
 	tests := []struct {
 		name    string
@@ -188,13 +196,13 @@ func TestManager_Get(t *testing.T) {
 			wantErr: ErrNotFound,
 		},
 		{
-			name: "propagates store error",
+			name: "wraps store error",
 			setup: func(s *fakeStore) {
 				s.getUserByID = func(context.Context, pgtype.UUID) (database.User, error) {
-					return database.User{}, errors.New("database down")
+					return database.User{}, storeErr
 				}
 			},
-			wantErr: errAny,
+			wantErr: storeErr,
 		},
 	}
 
@@ -217,14 +225,22 @@ func TestManager_Register(t *testing.T) {
 	createdAt := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	updatedAt := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 
-	t.Run("normalizes email hashes password stages outbox with trace context and commits", func(t *testing.T) {
+	t.Run("normalizes email hashes password before tx stages outbox with trace context and commits", func(t *testing.T) {
+		var order []string
 		var inserted database.InsertUserParams
 		var outboxArg database.InsertOutboxParams
 		var txStoreUsed bool
 
+		origHash := hashPassword
+		withHashPassword(t, func(password string) (string, error) {
+			order = append(order, "hash")
+			return origHash(password)
+		})
+
 		store := &fakeStore{}
 		txStore := &fakeStore{
 			insertUser: func(_ context.Context, arg database.InsertUserParams) (database.User, error) {
+				order = append(order, "insert")
 				txStoreUsed = true
 				inserted = arg
 				return database.User{
@@ -237,11 +253,14 @@ func TestManager_Register(t *testing.T) {
 				}, nil
 			},
 			insertOutbox: func(_ context.Context, arg database.InsertOutboxParams) error {
+				order = append(order, "outbox")
 				outboxArg = arg
 				return nil
 			},
 		}
-		starter := &fakeTxStarter{}
+		starter := &fakeTxStarter{
+			onBegin: func() { order = append(order, "begin") },
+		}
 		mgr := NewManager(store, starter, func(pgx.Tx) Store { return txStore })
 
 		ctx := tracedRequestContext("req-register-1")
@@ -252,6 +271,9 @@ func TestManager_Register(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("Register returned error: %v", err)
+		}
+		if len(order) != 4 || order[0] != "hash" || order[1] != "begin" || order[2] != "insert" || order[3] != "outbox" {
+			t.Fatalf("call order = %v, want [hash begin insert outbox]", order)
 		}
 		if !txStoreUsed {
 			t.Fatal("expected registration to use tx-bound store")
@@ -303,12 +325,63 @@ func TestManager_Register(t *testing.T) {
 		}
 	})
 
+	t.Run("leaves outbox metadata NULL when context has no request ID or trace", func(t *testing.T) {
+		var outboxArg database.InsertOutboxParams
+		txStore := &fakeStore{
+			insertUser: func(_ context.Context, arg database.InsertUserParams) (database.User, error) {
+				return database.User{ID: arg.ID, Email: arg.Email, Username: arg.Username}, nil
+			},
+			insertOutbox: func(_ context.Context, arg database.InsertOutboxParams) error {
+				outboxArg = arg
+				return nil
+			},
+		}
+		mgr := NewManager(&fakeStore{}, &fakeTxStarter{}, func(pgx.Tx) Store { return txStore })
+
+		if _, err := mgr.Register(context.Background(), RegisterInput{
+			Email:    "pilot@example.com",
+			Username: "spacecadet",
+			Password: "secret123",
+		}); err != nil {
+			t.Fatalf("Register returned error: %v", err)
+		}
+		if outboxArg.RequestID.Valid || outboxArg.Traceparent.Valid || outboxArg.Tracestate.Valid {
+			t.Errorf("expected invalid pgtype.Text metadata on empty context, got req=%+v tp=%+v ts=%+v",
+				outboxArg.RequestID, outboxArg.Traceparent, outboxArg.Tracestate)
+		}
+	})
+
+	t.Run("hash failure aborts before opening tx", func(t *testing.T) {
+		hashErr := errors.New("argon2 failed")
+		withHashPassword(t, func(string) (string, error) { return "", hashErr })
+		starter := &fakeTxStarter{}
+		mgr := NewManager(&fakeStore{}, starter, func(pgx.Tx) Store { return &fakeStore{} })
+
+		_, err := mgr.Register(context.Background(), RegisterInput{
+			Email:    "pilot@example.com",
+			Username: "spacecadet",
+			Password: "secret123",
+		})
+		assertErr(t, err, hashErr)
+		if starter.begins != 0 {
+			t.Errorf("Begin called %d times, want 0", starter.begins)
+		}
+	})
+
+	unknownUniqueErr := &pgconn.PgError{Code: "23505", ConstraintName: "other_constraint"}
+	nonUniquePgErr := &pgconn.PgError{Code: "23503", ConstraintName: "users_email_key"}
+	insertErr := errors.New("insert failed")
+	outboxErr := errors.New("outbox down")
+	beginErr := errors.New("pool exhausted")
+	commitErr := errors.New("commit failed")
+
 	tests := []struct {
-		name      string
-		setup     func(*fakeStore, *fakeTxStarter)
-		wantErr   error
-		noCommit  bool
-		checkRoll bool
+		name           string
+		setup          func(*fakeStore, *fakeTxStarter)
+		wantErr        error
+		notAccountErrs bool
+		noCommit       bool
+		checkRoll      bool
 	}{
 		{
 			name: "maps email unique violation to ErrEmailTaken",
@@ -336,12 +409,37 @@ func TestManager_Register(t *testing.T) {
 			name: "does not swallow unknown unique constraint",
 			setup: func(s *fakeStore, _ *fakeTxStarter) {
 				s.insertUser = func(context.Context, database.InsertUserParams) (database.User, error) {
-					return database.User{}, &pgconn.PgError{Code: "23505", ConstraintName: "other_constraint"}
+					return database.User{}, unknownUniqueErr
 				}
 			},
-			wantErr:   errAny,
-			noCommit:  true,
-			checkRoll: true,
+			wantErr:        unknownUniqueErr,
+			notAccountErrs: true,
+			noCommit:       true,
+			checkRoll:      true,
+		},
+		{
+			name: "does not map non-23505 PgError even if constraint name matches",
+			setup: func(s *fakeStore, _ *fakeTxStarter) {
+				s.insertUser = func(context.Context, database.InsertUserParams) (database.User, error) {
+					return database.User{}, nonUniquePgErr
+				}
+			},
+			wantErr:        nonUniquePgErr,
+			notAccountErrs: true,
+			noCommit:       true,
+			checkRoll:      true,
+		},
+		{
+			name: "wraps generic insert error and rolls back",
+			setup: func(s *fakeStore, _ *fakeTxStarter) {
+				s.insertUser = func(context.Context, database.InsertUserParams) (database.User, error) {
+					return database.User{}, insertErr
+				}
+			},
+			wantErr:        insertErr,
+			notAccountErrs: true,
+			noCommit:       true,
+			checkRoll:      true,
 		},
 		{
 			name: "outbox insert failure rolls back",
@@ -350,24 +448,24 @@ func TestManager_Register(t *testing.T) {
 					return database.User{ID: arg.ID, Email: arg.Email, Username: arg.Username}, nil
 				}
 				s.insertOutbox = func(context.Context, database.InsertOutboxParams) error {
-					return errors.New("outbox down")
+					return outboxErr
 				}
 			},
-			wantErr:   errAny,
+			wantErr:   outboxErr,
 			noCommit:  true,
 			checkRoll: true,
 		},
 		{
 			name: "begin failure",
 			setup: func(_ *fakeStore, starter *fakeTxStarter) {
-				starter.beginErr = errors.New("pool exhausted")
+				starter.beginErr = beginErr
 			},
-			wantErr: errAny,
+			wantErr: beginErr,
 		},
 		{
 			name: "commit failure rolls back",
 			setup: func(s *fakeStore, starter *fakeTxStarter) {
-				starter.tx = &fakeTx{commitErr: errors.New("commit failed")}
+				starter.tx = &fakeTx{commitErr: commitErr}
 				s.insertUser = func(_ context.Context, arg database.InsertUserParams) (database.User, error) {
 					return database.User{ID: arg.ID, Email: arg.Email, Username: arg.Username}, nil
 				}
@@ -375,7 +473,7 @@ func TestManager_Register(t *testing.T) {
 					return nil
 				}
 			},
-			wantErr:   errAny,
+			wantErr:   commitErr,
 			noCommit:  true,
 			checkRoll: true,
 		},
@@ -394,6 +492,11 @@ func TestManager_Register(t *testing.T) {
 				Password: "secret123",
 			})
 			assertErr(t, err, tt.wantErr)
+			if tt.notAccountErrs {
+				if errors.Is(err, ErrEmailTaken) || errors.Is(err, ErrUsernameTaken) {
+					t.Errorf("err = %v unexpectedly matched email/username sentinel", err)
+				}
+			}
 			if tt.noCommit && starter.tx != nil && starter.tx.committed {
 				t.Error("transaction committed on error path")
 			}
@@ -407,12 +510,15 @@ func TestManager_Register(t *testing.T) {
 func TestManager_UpdateUsername(t *testing.T) {
 	userID := uuid.New()
 	pgID := pgtype.UUID{Bytes: userID, Valid: true}
+	unknownUniqueErr := &pgconn.PgError{Code: "23505", ConstraintName: "other_constraint"}
+	storeErr := errors.New("database down")
 
 	tests := []struct {
-		name    string
-		setup   func(*fakeStore)
-		wantErr error
-		check   func(*testing.T, Account)
+		name           string
+		setup          func(*fakeStore)
+		wantErr        error
+		notAccountErrs bool
+		check          func(*testing.T, Account)
 	}{
 		{
 			name: "updates username",
@@ -452,13 +558,23 @@ func TestManager_UpdateUsername(t *testing.T) {
 			wantErr: ErrUsernameTaken,
 		},
 		{
-			name: "propagates store error",
+			name: "does not swallow unknown unique constraint",
 			setup: func(s *fakeStore) {
 				s.updateUserUsername = func(context.Context, database.UpdateUserUsernameParams) (database.User, error) {
-					return database.User{}, errors.New("database down")
+					return database.User{}, unknownUniqueErr
 				}
 			},
-			wantErr: errAny,
+			wantErr:        unknownUniqueErr,
+			notAccountErrs: true,
+		},
+		{
+			name: "wraps store error",
+			setup: func(s *fakeStore) {
+				s.updateUserUsername = func(context.Context, database.UpdateUserUsernameParams) (database.User, error) {
+					return database.User{}, storeErr
+				}
+			},
+			wantErr: storeErr,
 		},
 	}
 
@@ -470,6 +586,11 @@ func TestManager_UpdateUsername(t *testing.T) {
 
 			got, err := mgr.UpdateUsername(context.Background(), userID, "new_name")
 			assertErr(t, err, tt.wantErr)
+			if tt.notAccountErrs {
+				if errors.Is(err, ErrEmailTaken) || errors.Is(err, ErrUsernameTaken) {
+					t.Errorf("err = %v unexpectedly matched email/username sentinel", err)
+				}
+			}
 			if tt.check != nil {
 				tt.check(t, got)
 			}
@@ -551,6 +672,12 @@ func TestManager_Delete(t *testing.T) {
 		}
 	})
 
+	getErr := errors.New("database down")
+	beginErr := errors.New("pool exhausted")
+	deleteErr := errors.New("delete failed")
+	outboxErr := errors.New("outbox down")
+	commitErr := errors.New("commit failed")
+
 	tests := []struct {
 		name      string
 		password  string
@@ -587,10 +714,10 @@ func TestManager_Delete(t *testing.T) {
 			password: "secret123",
 			setup: func(s, _ *fakeStore, _ *fakeTxStarter) {
 				s.getUserByID = func(context.Context, pgtype.UUID) (database.User, error) {
-					return database.User{}, errors.New("database down")
+					return database.User{}, getErr
 				}
 			},
-			wantErr: errAny,
+			wantErr: getErr,
 			noBegin: true,
 		},
 		{
@@ -611,9 +738,9 @@ func TestManager_Delete(t *testing.T) {
 				s.getUserByID = func(context.Context, pgtype.UUID) (database.User, error) {
 					return database.User{ID: pgID, PasswordHash: passwordHash}, nil
 				}
-				starter.beginErr = errors.New("pool exhausted")
+				starter.beginErr = beginErr
 			},
-			wantErr: errAny,
+			wantErr: beginErr,
 		},
 		{
 			name:     "delete failure rolls back",
@@ -623,10 +750,10 @@ func TestManager_Delete(t *testing.T) {
 					return database.User{ID: pgID, PasswordHash: passwordHash}, nil
 				}
 				txStore.deleteUserByID = func(context.Context, pgtype.UUID) error {
-					return errors.New("delete failed")
+					return deleteErr
 				}
 			},
-			wantErr:   errAny,
+			wantErr:   deleteErr,
 			noCommit:  true,
 			checkRoll: true,
 		},
@@ -639,10 +766,10 @@ func TestManager_Delete(t *testing.T) {
 				}
 				txStore.deleteUserByID = func(context.Context, pgtype.UUID) error { return nil }
 				txStore.insertOutbox = func(context.Context, database.InsertOutboxParams) error {
-					return errors.New("outbox down")
+					return outboxErr
 				}
 			},
-			wantErr:   errAny,
+			wantErr:   outboxErr,
 			noCommit:  true,
 			checkRoll: true,
 		},
@@ -650,14 +777,14 @@ func TestManager_Delete(t *testing.T) {
 			name:     "commit failure rolls back",
 			password: "secret123",
 			setup: func(s, txStore *fakeStore, starter *fakeTxStarter) {
-				starter.tx = &fakeTx{commitErr: errors.New("commit failed")}
+				starter.tx = &fakeTx{commitErr: commitErr}
 				s.getUserByID = func(context.Context, pgtype.UUID) (database.User, error) {
 					return database.User{ID: pgID, PasswordHash: passwordHash}, nil
 				}
 				txStore.deleteUserByID = func(context.Context, pgtype.UUID) error { return nil }
 				txStore.insertOutbox = func(context.Context, database.InsertOutboxParams) error { return nil }
 			},
-			wantErr:   errAny,
+			wantErr:   commitErr,
 			noCommit:  true,
 			checkRoll: true,
 		},

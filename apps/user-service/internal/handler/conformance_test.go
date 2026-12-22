@@ -35,19 +35,31 @@ type mockAccountManager struct {
 }
 
 func (m *mockAccountManager) Register(ctx context.Context, input account.RegisterInput) (account.Account, error) {
-	return m.register(ctx, input)
+	if m.register != nil {
+		return m.register(ctx, input)
+	}
+	return account.Account{}, errors.New("unexpected Register call")
 }
 
 func (m *mockAccountManager) Get(ctx context.Context, userID uuid.UUID) (account.Account, error) {
-	return m.get(ctx, userID)
+	if m.get != nil {
+		return m.get(ctx, userID)
+	}
+	return account.Account{}, errors.New("unexpected Get call")
 }
 
 func (m *mockAccountManager) UpdateUsername(ctx context.Context, userID uuid.UUID, username string) (account.Account, error) {
-	return m.updateUsername(ctx, userID, username)
+	if m.updateUsername != nil {
+		return m.updateUsername(ctx, userID, username)
+	}
+	return account.Account{}, errors.New("unexpected UpdateUsername call")
 }
 
 func (m *mockAccountManager) Delete(ctx context.Context, userID uuid.UUID, password string) error {
-	return m.delete(ctx, userID, password)
+	if m.delete != nil {
+		return m.delete(ctx, userID, password)
+	}
+	return errors.New("unexpected Delete call")
 }
 
 // userConformanceHarness wires the real user-service route table against

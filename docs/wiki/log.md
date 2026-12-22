@@ -380,6 +380,11 @@ Introduced `apps/user-service/internal/account` (`Manager`, `Account`,
 and transactional `user.created`/`user.deleted` outbox staging with request-ID
 and W3C trace propagation). Refactored `RegistrationHandler` and `MeHandler`
 to depend on narrow handler-owned interfaces (`AccountRegistrar`,
-`AccountService`) without SQL/tx/`pgx`/`pgconn` leaks while preserving
-`session` and `verification` boundaries, HTTP responses, error codes, and
-OpenAPI conformance. Added **Player Account** to `CONTEXT.md`.
+`AccountService`) without SQL/tx/`pgx`/`pgconn` leaks on the account seam
+(`pgtype.UUID` remains in `registration.go` and `me.go` strictly for
+out-of-scope `SignupVerifier` and `PasswordChanger` per Q2), while preserving
+`session` and `verification` boundaries, OpenAPI conformance, and existing HTTP
+contracts — with `PATCH /users/me` intentionally aligning missing-row handling
+(`ErrNotFound`) from `500 INTERNAL_ERROR` to `401 AUTH_INVALID_TOKEN` to match
+`GET /users/me` and `docs/openapi/user-service.yaml`. Added **Player Account**
+to `CONTEXT.md`.

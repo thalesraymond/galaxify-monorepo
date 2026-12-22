@@ -65,6 +65,8 @@ type Store interface {
 	InsertOutbox(ctx context.Context, arg database.InsertOutboxParams) error
 }
 
+var hashPassword = auth.HashPassword
+
 var _ Store = (*database.Queries)(nil)
 
 type manager struct {
@@ -100,7 +102,7 @@ func (m *manager) Get(ctx context.Context, userID uuid.UUID) (Account, error) {
 func (m *manager) Register(ctx context.Context, input RegisterInput) (Account, error) {
 	email := strings.ToLower(strings.TrimSpace(input.Email))
 
-	passwordHash, err := auth.HashPassword(input.Password)
+	passwordHash, err := hashPassword(input.Password)
 	if err != nil {
 		return Account{}, fmt.Errorf("hash password: %w", err)
 	}
