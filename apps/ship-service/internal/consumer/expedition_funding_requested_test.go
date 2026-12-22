@@ -51,19 +51,26 @@ func (r fakeLedgerRow) Scan(dest ...any) error {
 
 type fundingFakeTx struct {
 	fullFakeTx
-	queryCalls []execCall
-	ledger     *ledgerRowState
-	ledgerErr  error
-	ship       fakeShipState
-	lockErr    error
-	deductErr  error
-	deducted   fakeShipState
+	queryCalls        []execCall
+	ledger            *ledgerRowState
+	ledgerErr         error
+	postLockLedger    *ledgerRowState
+	postLockLedgerErr error
+	ledgerLookups     int
+	ship              fakeShipState
+	lockErr           error
+	deductErr         error
+	deducted          fakeShipState
 }
 
 func (f *fundingFakeTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	f.queryCalls = append(f.queryCalls, execCall{sql: sql, args: args})
 	switch {
 	case strings.Contains(sql, "FROM expedition_funding_ledger"):
+		f.ledgerLookups++
+		if f.ledgerLookups > 1 && (f.postLockLedger != nil || f.postLockLedgerErr != nil) {
+			return fakeLedgerRow{ledger: f.postLockLedger, scanErr: f.postLockLedgerErr}
+		}
 		return fakeLedgerRow{ledger: f.ledger, scanErr: f.ledgerErr}
 	case strings.Contains(sql, "FOR UPDATE"):
 		return fakeRow{ship: f.ship, scanErr: f.lockErr}
@@ -230,6 +237,62 @@ func TestHandleExpeditionFundingRequested(t *testing.T) {
 		if len(tx.execCalls) != 0 {
 			t.Fatalf("execCalls = %d, want 0", len(tx.execCalls))
 		}
+	})
+
+	t.Run("post-lock ledger re-check handles concurrent settlement cleanly", func(t *testing.T) {
+		t.Run("matching row acks as idempotent no-op without debiting", func(t *testing.T) {
+			tx := &fundingFakeTx{
+				ship: fakeShipState{userID: userUUID, hullHealth: 80, materialsBalance: 20, level: 1, revision: 2},
+				postLockLedger: &ledgerRowState{
+					expeditionID:      expUUID,
+					userID:            userUUID,
+					materialsInvested: 12,
+					status:            "CONFIRMED",
+				},
+			}
+			err := consumer.HandleExpeditionFundingRequested(t.Context(), tx, newTestConsumerEnvelope(events.ExpeditionFundingRequestedEventType), events.ExpeditionFundingRequested{
+				Version:           events.ExpeditionFundingVersion1,
+				ExpeditionID:      expIDStr,
+				UserID:            userIDStr,
+				MaterialsInvested: 12,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(tx.queryCalls) != 3 {
+				t.Fatalf("queryCalls = %d, want 3 (ledger -> FOR UPDATE -> ledger re-check)", len(tx.queryCalls))
+			}
+			if len(tx.execCalls) != 0 {
+				t.Fatalf("execCalls = %d, want 0", len(tx.execCalls))
+			}
+		})
+
+		t.Run("mismatched row fails non-retryably without debiting", func(t *testing.T) {
+			tx := &fundingFakeTx{
+				ship: fakeShipState{userID: userUUID, hullHealth: 80, materialsBalance: 20, level: 1, revision: 2},
+				postLockLedger: &ledgerRowState{
+					expeditionID:      expUUID,
+					userID:            userUUID,
+					materialsInvested: 7,
+					status:            "CONFIRMED",
+				},
+			}
+			err := consumer.HandleExpeditionFundingRequested(t.Context(), tx, newTestConsumerEnvelope(events.ExpeditionFundingRequestedEventType), events.ExpeditionFundingRequested{
+				Version:           events.ExpeditionFundingVersion1,
+				ExpeditionID:      expIDStr,
+				UserID:            userIDStr,
+				MaterialsInvested: 12,
+			})
+			if err == nil || events.IsRetryable(err) {
+				t.Fatalf("err = %v, want non-retryable error", err)
+			}
+			if len(tx.queryCalls) != 3 {
+				t.Fatalf("queryCalls = %d, want 3", len(tx.queryCalls))
+			}
+			if len(tx.execCalls) != 0 {
+				t.Fatalf("execCalls = %d, want 0", len(tx.execCalls))
+			}
+		})
 	})
 
 	t.Run("conflicting ledger entry fails non-retryably without mutations", func(t *testing.T) {

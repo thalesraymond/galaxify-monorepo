@@ -5,7 +5,7 @@
 ## Role
 
 - **Scope**: Owns each Player's persistent Ship (`hull_health`, `materials_balance`, `level`) and hull repair transactions. Config defaults live in [`.env.example`](.env.example); schema and sqlc queries live in [`sql/`](sql/).
-- **Events**: Consumes `user.created`, `daily.completed`, `daily.missed`, `expedition.launched`, and `expedition.completed`; publishes `ship.status_updated` via transactional `outbox` (skipped on initial `user.created` provisioning).
+- **Events**: Consumes `user.created`, `daily.completed`, `daily.missed`, `expedition.funding_requested` (plus legacy `expedition.launched` during rollout), and `expedition.completed`; publishes `ship.status_updated` (v2), `expedition.funding_confirmed` (v1), and `expedition.funding_rejected` (v1) via transactional `outbox` (skipped on initial `user.created` provisioning and `ship.status_updated` skipped on funding rejection).
 
 ## Contextual Docs
 

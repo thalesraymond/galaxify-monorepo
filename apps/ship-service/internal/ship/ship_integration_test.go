@@ -347,63 +347,74 @@ func readLedgerRows(t *testing.T, pool *pgxpool.Pool, expID uuid.UUID) []ledgerR
 	return out
 }
 
-func countOutboxByType(t *testing.T, pool *pgxpool.Pool, eventType string) int {
+func countOutboxByField(t *testing.T, pool *pgxpool.Pool, eventType, field, value string) int {
 	t.Helper()
 	var n int
-	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM outbox WHERE event_type = $1`, eventType).Scan(&n); err != nil {
-		t.Fatalf("count outbox %s: %v", eventType, err)
+	if err := pool.QueryRow(
+		context.Background(),
+		`SELECT COUNT(*) FROM outbox WHERE event_type = $1 AND payload->>$2 = $3`,
+		eventType, field, value,
+	).Scan(&n); err != nil {
+		t.Fatalf("count outbox %s where %s=%s: %v", eventType, field, value, err)
 	}
 	return n
 }
 
-func readConfirmedEvents(t *testing.T, pool *pgxpool.Pool) []events.ExpeditionFundingConfirmed {
+func countProcessedEvent(t *testing.T, pool *pgxpool.Pool, eventID uuid.UUID) int {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `SELECT payload FROM outbox WHERE event_type = $1 ORDER BY id ASC`, events.ExpeditionFundingConfirmedEventType)
+	var n int
+	if err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM processed_events WHERE event_id = $1`, eventID).Scan(&n); err != nil {
+		t.Fatalf("count processed_events %s: %v", eventID, err)
+	}
+	return n
+}
+
+func readOutboxEvents[T any](t *testing.T, pool *pgxpool.Pool, eventType, field, value string) []T {
+	t.Helper()
+	rows, err := pool.Query(
+		context.Background(),
+		`SELECT payload FROM outbox WHERE event_type = $1 AND payload->>$2 = $3 ORDER BY id ASC`,
+		eventType, field, value,
+	)
 	if err != nil {
-		t.Fatalf("query confirmed outbox: %v", err)
+		t.Fatalf("query outbox %s: %v", eventType, err)
 	}
 	defer rows.Close()
-	var out []events.ExpeditionFundingConfirmed
+	var out []T
 	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
-			t.Fatalf("scan confirmed payload: %v", err)
+			t.Fatalf("scan %s payload: %v", eventType, err)
 		}
-		var ev events.ExpeditionFundingConfirmed
+		var ev T
 		if err := json.Unmarshal(raw, &ev); err != nil {
-			t.Fatalf("unmarshal confirmed payload: %v", err)
+			t.Fatalf("unmarshal %s payload: %v", eventType, err)
 		}
 		out = append(out, ev)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate confirmed outbox: %v", err)
+		t.Fatalf("iterate %s outbox: %v", eventType, err)
 	}
 	return out
 }
 
-func readRejectedEvents(t *testing.T, pool *pgxpool.Pool) []events.ExpeditionFundingRejected {
+func waitForBlockedTx(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `SELECT payload FROM outbox WHERE event_type = $1 ORDER BY id ASC`, events.ExpeditionFundingRejectedEventType)
-	if err != nil {
-		t.Fatalf("query rejected outbox: %v", err)
-	}
-	defer rows.Close()
-	var out []events.ExpeditionFundingRejected
-	for rows.Next() {
-		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
-			t.Fatalf("scan rejected payload: %v", err)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var blocked int
+		if err := pool.QueryRow(
+			context.Background(),
+			`SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'active' AND wait_event_type = 'Lock'`,
+		).Scan(&blocked); err != nil {
+			t.Fatalf("query pg_stat_activity: %v", err)
 		}
-		var ev events.ExpeditionFundingRejected
-		if err := json.Unmarshal(raw, &ev); err != nil {
-			t.Fatalf("unmarshal rejected payload: %v", err)
+		if blocked > 0 {
+			return
 		}
-		out = append(out, ev)
+		time.Sleep(5 * time.Millisecond)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate rejected outbox: %v", err)
-	}
-	return out
+	t.Fatal("timed out waiting for contending transaction to block on PostgreSQL row lock")
 }
 
 func provisionShip(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, hull, materials int32, rev int64) {
@@ -421,59 +432,90 @@ func TestShipIntegration_ConcurrentRepairs(t *testing.T) {
 	pool := pgtest.New(t, shipSchemaDir)
 	shipFactory := func(tx pgx.Tx) ship.Store { return database.New(tx) }
 
-	userID := uuid.New()
-	// Hull deficit is 10, materials balance is 10. Two concurrent repairs must serialize:
-	// the first consumes all 10 materials, and the second observes either ErrHullFull or ErrInsufficientMaterials.
-	provisionShip(t, pool, userID, 90, 10, 1)
-
-	gate := pgtest.NewCommitGate(pool, 1)
-	mgr := ship.NewManager(database.New(pool), gate, shipFactory)
-
-	var wg sync.WaitGroup
-	results := make(chan error, 2)
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, err := mgr.Repair(t.Context(), userID)
-		results <- err
-	}()
-	<-gate.Reached()
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_, err := mgr.Repair(t.Context(), userID)
-		results <- err
-	}()
-
-	time.Sleep(50 * time.Millisecond)
-	gate.Release()
-	wg.Wait()
-	close(results)
-
-	var successes, expectedRejects int
-	for err := range results {
-		switch {
-		case err == nil:
-			successes++
-		case errors.Is(err, ship.ErrHullFull), errors.Is(err, ship.ErrInsufficientMaterials):
-			expectedRejects++
-		default:
-			t.Fatalf("unexpected concurrent repair error: %v", err)
-		}
-	}
-	if successes != 1 || expectedRejects != 1 {
-		t.Fatalf("successes=%d expectedRejects=%d, want 1 and 1", successes, expectedRejects)
+	cases := []struct {
+		name          string
+		startHull     int32
+		startMaterial int32
+		wantHull      int32
+		wantSecondErr error
+	}{
+		{
+			name:          "second_repair_sees_full_hull",
+			startHull:     90,
+			startMaterial: 10,
+			wantHull:      100, // min roll sum for 10 materials is 30 > deficit 10
+			wantSecondErr: ship.ErrHullFull,
+		},
+		{
+			name:          "second_repair_sees_insufficient_materials",
+			startHull:     50,
+			startMaterial: 5,
+			wantHull:      -1, // max roll sum for 5 materials is 40 < deficit 50; hull stays < 100
+			wantSecondErr: ship.ErrInsufficientMaterials,
+		},
 	}
 
-	got := readShipRow(t, pool, userID)
-	if got.MaterialsBalance != 0 || got.Revision != 2 {
-		t.Fatalf("after concurrent repairs = %+v, want materials=0 rev=2", got)
-	}
-	snaps := readOutboxSnapshots(t, pool)
-	if len(snaps) != 1 || snaps[0].Revision != 2 || snaps[0].MaterialsBalance != 0 || snaps[0].HullHealth != int(got.HullHealth) {
-		t.Fatalf("unexpected snapshots after concurrent repairs: %+v", snaps)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			userID := uuid.New()
+			provisionShip(t, pool, userID, tc.startHull, tc.startMaterial, 1)
+
+			gate := pgtest.NewCommitGate(pool, 1)
+			mgr := ship.NewManager(database.New(pool), gate, shipFactory)
+
+			var wg sync.WaitGroup
+			results := make(chan error, 2)
+
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := mgr.Repair(t.Context(), userID)
+				results <- err
+			}()
+			<-gate.Reached()
+
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := mgr.Repair(t.Context(), userID)
+				results <- err
+			}()
+
+			waitForBlockedTx(t, pool)
+			gate.Release()
+			wg.Wait()
+			close(results)
+
+			var successes, expectedRejects int
+			for err := range results {
+				switch {
+				case err == nil:
+					successes++
+				case errors.Is(err, tc.wantSecondErr):
+					expectedRejects++
+				default:
+					t.Fatalf("unexpected concurrent repair error: %v (want nil or %v)", err, tc.wantSecondErr)
+				}
+			}
+			if successes != 1 || expectedRejects != 1 {
+				t.Fatalf("successes=%d expectedRejects=%d, want 1 and 1", successes, expectedRejects)
+			}
+
+			got := readShipRow(t, pool, userID)
+			if got.MaterialsBalance != 0 || got.Revision != 2 {
+				t.Fatalf("after concurrent repairs = %+v, want materials=0 rev=2", got)
+			}
+			if tc.wantHull >= 0 && got.HullHealth != tc.wantHull {
+				t.Fatalf("hull_health = %d, want %d", got.HullHealth, tc.wantHull)
+			}
+			if tc.wantHull < 0 && got.HullHealth >= 100 {
+				t.Fatalf("hull_health = %d, want < 100", got.HullHealth)
+			}
+			snaps := readOutboxEvents[events.ShipStatusUpdated](t, pool, "ship.status_updated", "user_id", userID.String())
+			if len(snaps) != 1 || snaps[0].Revision != 2 || snaps[0].MaterialsBalance != 0 || snaps[0].HullHealth != int(got.HullHealth) {
+				t.Fatalf("unexpected snapshots after concurrent repairs: %+v", snaps)
+			}
+		})
 	}
 }
 
@@ -487,6 +529,13 @@ func TestShipIntegration_RepairVsFundingRace(t *testing.T) {
 		expID := uuid.New()
 		// Deficit 10, balance 10: repair spends all 10, funding for 6 must reject without mutating ship.
 		provisionShip(t, pool, userID, 90, 10, 1)
+
+		fundingEnv := marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
+			Version:           events.ExpeditionFundingVersion1,
+			ExpeditionID:      expID.String(),
+			UserID:            userID.String(),
+			MaterialsInvested: 6,
+		})
 
 		gate := pgtest.NewCommitGate(pool, 1)
 		mgr := ship.NewManager(database.New(pool), gate, shipFactory)
@@ -505,15 +554,10 @@ func TestShipIntegration_RepairVsFundingRace(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			fundingErr = fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
-				Version:           events.ExpeditionFundingVersion1,
-				ExpeditionID:      expID.String(),
-				UserID:            userID.String(),
-				MaterialsInvested: 6,
-			}))
+			fundingErr = fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, fundingEnv)
 		}()
 
-		time.Sleep(50 * time.Millisecond)
+		waitForBlockedTx(t, pool)
 		gate.Release()
 		wg.Wait()
 
@@ -532,13 +576,21 @@ func TestShipIntegration_RepairVsFundingRace(t *testing.T) {
 		if len(ledgers) != 1 || ledgers[0].Status != "REJECTED" || ledgers[0].MaterialsBalance != 0 || ledgers[0].HullHealth != got.HullHealth {
 			t.Fatalf("ledger = %+v, want single REJECTED with post-repair snapshot", ledgers)
 		}
-		if gotCount := countOutboxByType(t, pool, events.ExpeditionFundingRejectedEventType); gotCount != 1 {
-			t.Fatalf("funding_rejected count = %d, want 1", gotCount)
+		rejected := readOutboxEvents[events.ExpeditionFundingRejected](t, pool, events.ExpeditionFundingRejectedEventType, "expedition_id", expID.String())
+		wantRejected := events.ExpeditionFundingRejected{
+			Version:           events.ExpeditionFundingVersion1,
+			ExpeditionID:      expID.String(),
+			UserID:            userID.String(),
+			MaterialsInvested: 6,
+			Reason:            events.ExpeditionFundingRejectReasonInsufficientMaterials,
 		}
-		if gotCount := countOutboxByType(t, pool, events.ExpeditionFundingConfirmedEventType); gotCount != 0 {
+		if len(rejected) != 1 || rejected[0] != wantRejected {
+			t.Fatalf("rejected events = %+v, want [%+v]", rejected, wantRejected)
+		}
+		if gotCount := countOutboxByField(t, pool, events.ExpeditionFundingConfirmedEventType, "expedition_id", expID.String()); gotCount != 0 {
 			t.Fatalf("funding_confirmed count = %d, want 0", gotCount)
 		}
-		if snaps := readOutboxSnapshots(t, pool); len(snaps) != 1 || snaps[0].Revision != 2 {
+		if snaps := readOutboxEvents[events.ShipStatusUpdated](t, pool, "ship.status_updated", "user_id", userID.String()); len(snaps) != 1 || snaps[0].Revision != 2 {
 			t.Fatalf("ship snapshots = %+v, want single rev=2 from repair only", snaps)
 		}
 	})
@@ -550,6 +602,13 @@ func TestShipIntegration_RepairVsFundingRace(t *testing.T) {
 		// Deficit 10, balance 6: funding spends all 6, repair sees 0 balance and returns ErrInsufficientMaterials.
 		provisionShip(t, pool, userID, 90, 6, 1)
 
+		fundingEnv := marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
+			Version:           events.ExpeditionFundingVersion1,
+			ExpeditionID:      expID.String(),
+			UserID:            userID.String(),
+			MaterialsInvested: 6,
+		})
+
 		gate := pgtest.NewCommitGate(pool, 1)
 		mgr := ship.NewManager(database.New(pool), pool, shipFactory)
 		fundingHandler := consumer.NewExpeditionFundingRequestedHandler(gate, idempFactory)
@@ -560,12 +619,7 @@ func TestShipIntegration_RepairVsFundingRace(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			fundingErr = fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
-				Version:           events.ExpeditionFundingVersion1,
-				ExpeditionID:      expID.String(),
-				UserID:            userID.String(),
-				MaterialsInvested: 6,
-			}))
+			fundingErr = fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, fundingEnv)
 		}()
 		<-gate.Reached()
 
@@ -575,7 +629,7 @@ func TestShipIntegration_RepairVsFundingRace(t *testing.T) {
 			_, repairErr = mgr.Repair(t.Context(), userID)
 		}()
 
-		time.Sleep(50 * time.Millisecond)
+		waitForBlockedTx(t, pool)
 		gate.Release()
 		wg.Wait()
 
@@ -594,11 +648,22 @@ func TestShipIntegration_RepairVsFundingRace(t *testing.T) {
 		if len(ledgers) != 1 || ledgers[0].Status != "CONFIRMED" || ledgers[0].MaterialsBalance != 0 {
 			t.Fatalf("ledger = %+v, want single CONFIRMED", ledgers)
 		}
-		confirmed := readConfirmedEvents(t, pool)
-		if len(confirmed) != 1 || confirmed[0].HullHealth != 90 || confirmed[0].MaterialsBalance != 0 {
-			t.Fatalf("confirmed events = %+v", confirmed)
+		confirmed := readOutboxEvents[events.ExpeditionFundingConfirmed](t, pool, events.ExpeditionFundingConfirmedEventType, "expedition_id", expID.String())
+		wantConfirmed := events.ExpeditionFundingConfirmed{
+			Version:           events.ExpeditionFundingVersion1,
+			ExpeditionID:      expID.String(),
+			UserID:            userID.String(),
+			MaterialsInvested: 6,
+			HullHealth:        90,
+			MaterialsBalance:  0,
 		}
-		if snaps := readOutboxSnapshots(t, pool); len(snaps) != 1 || snaps[0].Revision != 2 || snaps[0].MaterialsBalance != 0 {
+		if len(confirmed) != 1 || confirmed[0] != wantConfirmed {
+			t.Fatalf("confirmed events = %+v, want [%+v]", confirmed, wantConfirmed)
+		}
+		if gotCount := countOutboxByField(t, pool, events.ExpeditionFundingRejectedEventType, "expedition_id", expID.String()); gotCount != 0 {
+			t.Fatalf("funding_rejected count = %d, want 0", gotCount)
+		}
+		if snaps := readOutboxEvents[events.ShipStatusUpdated](t, pool, "ship.status_updated", "user_id", userID.String()); len(snaps) != 1 || snaps[0].Revision != 2 || snaps[0].MaterialsBalance != 0 {
 			t.Fatalf("ship snapshots = %+v, want single rev=2 from funding only", snaps)
 		}
 	})
@@ -609,14 +674,12 @@ func TestShipIntegration_FundingIdempotencyRejectionAndConflicts(t *testing.T) {
 	idempFactory := func(tx pgx.Tx) events.IdempotencyStore { return database.New(tx) }
 	fundingHandler := consumer.NewExpeditionFundingRequestedHandler(pool, idempFactory)
 
-	userID := uuid.New()
-	otherUserID := uuid.New()
-	provisionShip(t, pool, userID, 80, 10, 1)
-	provisionShip(t, pool, otherUserID, 100, 10, 1)
-
 	t.Run("duplicate_same_event_id_new_event_id_and_post_prune_replay", func(t *testing.T) {
+		userID := uuid.New()
 		expID := uuid.New()
 		eventID := uuid.New()
+		provisionShip(t, pool, userID, 80, 10, 1)
+
 		payload := events.ExpeditionFundingRequested{
 			Version:           events.ExpeditionFundingVersion1,
 			ExpeditionID:      expID.String(),
@@ -624,19 +687,16 @@ func TestShipIntegration_FundingIdempotencyRejectionAndConflicts(t *testing.T) {
 			MaterialsInvested: 6,
 		}
 
-		// Initial debit.
 		if err := fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, eventID, events.ExpeditionFundingRequestedEventType, payload)); err != nil {
 			t.Fatalf("initial funding: %v", err)
 		}
-		// Same event_id replay (processed_events).
 		if err := fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, eventID, events.ExpeditionFundingRequestedEventType, payload)); err != nil {
 			t.Fatalf("same event_id replay: %v", err)
 		}
-		// Distinct event_id replay (ledger).
 		if err := fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, payload)); err != nil {
 			t.Fatalf("new event_id replay: %v", err)
 		}
-		// Simulate processed_events 30-day prune and replay original event_id (ledger).
+		// Simulate processed_events 30-day prune and replay original event_id (ledger catches it).
 		if _, err := pool.Exec(context.Background(), `DELETE FROM processed_events WHERE event_id = $1`, eventID); err != nil {
 			t.Fatalf("prune processed_events: %v", err)
 		}
@@ -650,39 +710,42 @@ func TestShipIntegration_FundingIdempotencyRejectionAndConflicts(t *testing.T) {
 		if n := len(readLedgerRows(t, pool, expID)); n != 1 {
 			t.Fatalf("ledger count = %d, want 1", n)
 		}
-		if n := countOutboxByType(t, pool, events.ExpeditionFundingConfirmedEventType); n != 1 {
+		if n := countOutboxByField(t, pool, events.ExpeditionFundingConfirmedEventType, "expedition_id", expID.String()); n != 1 {
 			t.Fatalf("confirmed outbox count = %d, want 1", n)
 		}
-		if snaps := readOutboxSnapshots(t, pool); len(snaps) != 1 || snaps[0].Revision != 2 {
+		if snaps := readOutboxEvents[events.ShipStatusUpdated](t, pool, "ship.status_updated", "user_id", userID.String()); len(snaps) != 1 || snaps[0].Revision != 2 {
 			t.Fatalf("ship snapshots = %+v, want 1 snapshot at rev=2", snaps)
 		}
 	})
 
 	t.Run("insufficient_materials_rejection_and_late_replay_after_topup", func(t *testing.T) {
+		userID := uuid.New()
 		expID := uuid.New()
+		provisionShip(t, pool, userID, 80, 4, 1)
+
 		payload := events.ExpeditionFundingRequested{
 			Version:           events.ExpeditionFundingVersion1,
 			ExpeditionID:      expID.String(),
 			UserID:            userID.String(),
-			MaterialsInvested: 5, // Balance is currently 4.
+			MaterialsInvested: 5,
 		}
 
 		if err := fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, payload)); err != nil {
 			t.Fatalf("rejected funding: %v", err)
 		}
-		if got := readShipRow(t, pool, userID); got != (shipRow{HullHealth: 80, MaterialsBalance: 4, Revision: 2}) {
+		if got := readShipRow(t, pool, userID); got != (shipRow{HullHealth: 80, MaterialsBalance: 4, Revision: 1}) {
 			t.Fatalf("rejection mutated ship: %+v", got)
 		}
 		ledgers := readLedgerRows(t, pool, expID)
 		if len(ledgers) != 1 || ledgers[0].Status != "REJECTED" || ledgers[0].HullHealth != 80 || ledgers[0].MaterialsBalance != 4 {
 			t.Fatalf("rejected ledger = %+v", ledgers)
 		}
-		rejected := readRejectedEvents(t, pool)
+		rejected := readOutboxEvents[events.ExpeditionFundingRejected](t, pool, events.ExpeditionFundingRejectedEventType, "expedition_id", expID.String())
 		if len(rejected) != 1 || rejected[0].Reason != events.ExpeditionFundingRejectReasonInsufficientMaterials {
 			t.Fatalf("rejected events = %+v", rejected)
 		}
-		if snaps := readOutboxSnapshots(t, pool); len(snaps) != 1 {
-			t.Fatalf("rejection emitted ship.status_updated: got %d snapshots, want 1", len(snaps))
+		if snaps := readOutboxEvents[events.ShipStatusUpdated](t, pool, "ship.status_updated", "user_id", userID.String()); len(snaps) != 0 {
+			t.Fatalf("rejection emitted ship.status_updated: got %d snapshots, want 0", len(snaps))
 		}
 
 		// Top up balance and replay the already-rejected expedition_id with a new event_id.
@@ -695,69 +758,102 @@ func TestShipIntegration_FundingIdempotencyRejectionAndConflicts(t *testing.T) {
 		if err := fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, payload)); err != nil {
 			t.Fatalf("replay rejected funding after topup: %v", err)
 		}
-		if got := readShipRow(t, pool, userID); got != (shipRow{HullHealth: 80, MaterialsBalance: 14, Revision: 3}) {
+		if got := readShipRow(t, pool, userID); got != (shipRow{HullHealth: 80, MaterialsBalance: 14, Revision: 2}) {
 			t.Fatalf("late replay after rejection mutated ship: %+v", got)
 		}
-		if n := countOutboxByType(t, pool, events.ExpeditionFundingRejectedEventType); n != 1 {
+		if n := countOutboxByField(t, pool, events.ExpeditionFundingRejectedEventType, "expedition_id", expID.String()); n != 1 {
 			t.Fatalf("rejected outbox count = %d, want 1", n)
 		}
-		if n := countOutboxByType(t, pool, events.ExpeditionFundingConfirmedEventType); n != 1 {
-			t.Fatalf("confirmed outbox count = %d, want 1", n)
+		if n := countOutboxByField(t, pool, events.ExpeditionFundingConfirmedEventType, "expedition_id", expID.String()); n != 0 {
+			t.Fatalf("confirmed outbox count = %d, want 0", n)
 		}
 	})
 
 	t.Run("conflicting_expedition_id_replays_fail_non_retryably", func(t *testing.T) {
-		expID := uuid.New()
+		userID := uuid.New()
+		otherUserID := uuid.New()
+		provisionShip(t, pool, userID, 80, 10, 1)
+		provisionShip(t, pool, otherUserID, 100, 10, 1)
+
+		// Conflict against CONFIRMED ledger row.
+		confirmedExpID := uuid.New()
 		if err := fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
-			Version: events.ExpeditionFundingVersion1, ExpeditionID: expID.String(), UserID: userID.String(), MaterialsInvested: 2,
+			Version: events.ExpeditionFundingVersion1, ExpeditionID: confirmedExpID.String(), UserID: userID.String(), MaterialsInvested: 2,
 		})); err != nil {
-			t.Fatalf("seed funding: %v", err)
+			t.Fatalf("seed confirmed funding: %v", err)
 		}
+
+		// Conflict against REJECTED ledger row.
+		rejectedExpID := uuid.New()
+		if err := fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
+			Version: events.ExpeditionFundingVersion1, ExpeditionID: rejectedExpID.String(), UserID: userID.String(), MaterialsInvested: 99,
+		})); err != nil {
+			t.Fatalf("seed rejected funding: %v", err)
+		}
+
 		beforeShip := readShipRow(t, pool, userID)
 		beforeOther := readShipRow(t, pool, otherUserID)
-		beforeConfirmed := countOutboxByType(t, pool, events.ExpeditionFundingConfirmedEventType)
-		beforeSnaps := len(readOutboxSnapshots(t, pool))
+		beforeConfirmed := countOutboxByField(t, pool, events.ExpeditionFundingConfirmedEventType, "expedition_id", confirmedExpID.String())
+		beforeRejected := countOutboxByField(t, pool, events.ExpeditionFundingRejectedEventType, "expedition_id", rejectedExpID.String())
+		beforeSnaps := len(readOutboxEvents[events.ShipStatusUpdated](t, pool, "ship.status_updated", "user_id", userID.String()))
 
-		// Mismatched materials_invested.
-		errAmt := fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
-			Version: events.ExpeditionFundingVersion1, ExpeditionID: expID.String(), UserID: userID.String(), MaterialsInvested: 3,
-		}))
-		if errAmt == nil || events.IsRetryable(errAmt) {
-			t.Fatalf("mismatched amount err = %v, want non-retryable", errAmt)
+		amtEventID := uuid.New()
+		if err := fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, amtEventID, events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
+			Version: events.ExpeditionFundingVersion1, ExpeditionID: confirmedExpID.String(), UserID: userID.String(), MaterialsInvested: 3,
+		})); err == nil || events.IsRetryable(err) {
+			t.Fatalf("mismatched amount err = %v, want non-retryable", err)
 		}
 
-		// Mismatched user_id.
-		errUser := fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
-			Version: events.ExpeditionFundingVersion1, ExpeditionID: expID.String(), UserID: otherUserID.String(), MaterialsInvested: 2,
-		}))
-		if errUser == nil || events.IsRetryable(errUser) {
-			t.Fatalf("mismatched user err = %v, want non-retryable", errUser)
+		userEventID := uuid.New()
+		if err := fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, userEventID, events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
+			Version: events.ExpeditionFundingVersion1, ExpeditionID: confirmedExpID.String(), UserID: otherUserID.String(), MaterialsInvested: 2,
+		})); err == nil || events.IsRetryable(err) {
+			t.Fatalf("mismatched user err = %v, want non-retryable", err)
 		}
 
+		rejConflictEventID := uuid.New()
+		if err := fundingHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, rejConflictEventID, events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
+			Version: events.ExpeditionFundingVersion1, ExpeditionID: rejectedExpID.String(), UserID: userID.String(), MaterialsInvested: 1,
+		})); err == nil || events.IsRetryable(err) {
+			t.Fatalf("rejected ledger conflict err = %v, want non-retryable", err)
+		}
+
+		for _, evID := range []uuid.UUID{amtEventID, userEventID, rejConflictEventID} {
+			if n := countProcessedEvent(t, pool, evID); n != 0 {
+				t.Fatalf("conflicting event %s was recorded in processed_events (%d)", evID, n)
+			}
+		}
 		if got := readShipRow(t, pool, userID); got != beforeShip {
 			t.Fatalf("conflict mutated ship: got %+v, want %+v", got, beforeShip)
 		}
 		if got := readShipRow(t, pool, otherUserID); got != beforeOther {
 			t.Fatalf("conflict mutated other ship: got %+v, want %+v", got, beforeOther)
 		}
-		if got := countOutboxByType(t, pool, events.ExpeditionFundingConfirmedEventType); got != beforeConfirmed {
+		if got := countOutboxByField(t, pool, events.ExpeditionFundingConfirmedEventType, "expedition_id", confirmedExpID.String()); got != beforeConfirmed {
 			t.Fatalf("conflict added confirmed event: %d != %d", got, beforeConfirmed)
 		}
-		if got := len(readOutboxSnapshots(t, pool)); got != beforeSnaps {
+		if got := countOutboxByField(t, pool, events.ExpeditionFundingRejectedEventType, "expedition_id", rejectedExpID.String()); got != beforeRejected {
+			t.Fatalf("conflict added rejected event: %d != %d", got, beforeRejected)
+		}
+		if got := len(readOutboxEvents[events.ShipStatusUpdated](t, pool, "ship.status_updated", "user_id", userID.String())); got != beforeSnaps {
 			t.Fatalf("conflict added ship snapshot: %d != %d", got, beforeSnaps)
 		}
 	})
 
 	t.Run("concurrent_duplicate_expedition_id_same_user_acks_both_and_debits_once", func(t *testing.T) {
+		userID := uuid.New()
 		expID := uuid.New()
-		beforeConfirmed := countOutboxByType(t, pool, events.ExpeditionFundingConfirmedEventType)
-		beforeSnaps := len(readOutboxSnapshots(t, pool))
+		provisionShip(t, pool, userID, 100, 10, 1)
+
 		payload := events.ExpeditionFundingRequested{
 			Version:           events.ExpeditionFundingVersion1,
 			ExpeditionID:      expID.String(),
-			UserID:            otherUserID.String(),
+			UserID:            userID.String(),
 			MaterialsInvested: 4,
 		}
+		env1 := marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, payload)
+		env2 := marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, payload)
+
 		gate := pgtest.NewCommitGate(pool, 1)
 		gated := consumer.NewExpeditionFundingRequestedHandler(gate, idempFactory)
 
@@ -767,17 +863,17 @@ func TestShipIntegration_FundingIdempotencyRejectionAndConflicts(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- gated(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, payload))
+			errs <- gated(t.Context(), events.ExpeditionFundingRequestedEventType, env1)
 		}()
 		<-gate.Reached()
 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- gated(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, uuid.New(), events.ExpeditionFundingRequestedEventType, payload))
+			errs <- gated(t.Context(), events.ExpeditionFundingRequestedEventType, env2)
 		}()
 
-		time.Sleep(50 * time.Millisecond)
+		waitForBlockedTx(t, pool)
 		gate.Release()
 		wg.Wait()
 		close(errs)
@@ -787,42 +883,116 @@ func TestShipIntegration_FundingIdempotencyRejectionAndConflicts(t *testing.T) {
 				t.Fatalf("concurrent duplicate funding error: %v", err)
 			}
 		}
-		if got := readShipRow(t, pool, otherUserID); got != (shipRow{HullHealth: 100, MaterialsBalance: 6, Revision: 2}) {
-			t.Fatalf("other ship after concurrent duplicate = %+v, want hull=100 materials=6 rev=2", got)
+		if got := readShipRow(t, pool, userID); got != (shipRow{HullHealth: 100, MaterialsBalance: 6, Revision: 2}) {
+			t.Fatalf("ship after concurrent duplicate = %+v, want hull=100 materials=6 rev=2", got)
 		}
 		if n := len(readLedgerRows(t, pool, expID)); n != 1 {
 			t.Fatalf("ledger rows = %d, want 1", n)
 		}
-		if got := countOutboxByType(t, pool, events.ExpeditionFundingConfirmedEventType); got != beforeConfirmed+1 {
-			t.Fatalf("confirmed outbox count = %d, want %d", got, beforeConfirmed+1)
+		if got := countOutboxByField(t, pool, events.ExpeditionFundingConfirmedEventType, "expedition_id", expID.String()); got != 1 {
+			t.Fatalf("confirmed outbox count = %d, want 1", got)
 		}
-		if got := len(readOutboxSnapshots(t, pool)); got != beforeSnaps+1 {
-			t.Fatalf("ship snapshot outbox count = %d, want %d", got, beforeSnaps+1)
+		if got := len(readOutboxEvents[events.ShipStatusUpdated](t, pool, "ship.status_updated", "user_id", userID.String())); got != 1 {
+			t.Fatalf("ship snapshot outbox count = %d, want 1", got)
+		}
+	})
+
+	t.Run("concurrent_duplicate_expedition_id_cross_user_conflicts_non_retryably", func(t *testing.T) {
+		userA := uuid.New()
+		userB := uuid.New()
+		expID := uuid.New()
+		eventA := uuid.New()
+		eventB := uuid.New()
+		provisionShip(t, pool, userA, 100, 10, 1)
+		provisionShip(t, pool, userB, 100, 10, 1)
+
+		envA := marshalEnvelope(t, eventA, events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
+			Version: events.ExpeditionFundingVersion1, ExpeditionID: expID.String(), UserID: userA.String(), MaterialsInvested: 4,
+		})
+		envB := marshalEnvelope(t, eventB, events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
+			Version: events.ExpeditionFundingVersion1, ExpeditionID: expID.String(), UserID: userB.String(), MaterialsInvested: 4,
+		})
+
+		gate := pgtest.NewCommitGate(pool, 1)
+		gated := consumer.NewExpeditionFundingRequestedHandler(gate, idempFactory)
+
+		var wg sync.WaitGroup
+		var errA, errB error
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errA = gated(t.Context(), events.ExpeditionFundingRequestedEventType, envA)
+		}()
+		<-gate.Reached()
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errB = gated(t.Context(), events.ExpeditionFundingRequestedEventType, envB)
+		}()
+
+		waitForBlockedTx(t, pool)
+		gate.Release()
+		wg.Wait()
+
+		if errA != nil {
+			t.Fatalf("winner error = %v, want nil", errA)
+		}
+		if errB == nil || events.IsRetryable(errB) {
+			t.Fatalf("loser error = %v, want non-retryable PK conflict", errB)
+		}
+		if got := readShipRow(t, pool, userA); got != (shipRow{HullHealth: 100, MaterialsBalance: 6, Revision: 2}) {
+			t.Fatalf("winner ship = %+v, want hull=100 materials=6 rev=2", got)
+		}
+		if got := readShipRow(t, pool, userB); got != (shipRow{HullHealth: 100, MaterialsBalance: 10, Revision: 1}) {
+			t.Fatalf("loser ship mutated: %+v", got)
+		}
+		if n := countProcessedEvent(t, pool, eventA); n != 1 {
+			t.Fatalf("winner processed_events = %d, want 1", n)
+		}
+		if n := countProcessedEvent(t, pool, eventB); n != 0 {
+			t.Fatalf("loser processed_events = %d, want 0", n)
+		}
+		if n := len(readLedgerRows(t, pool, expID)); n != 1 {
+			t.Fatalf("ledger rows = %d, want 1", n)
+		}
+		if n := countOutboxByField(t, pool, events.ExpeditionFundingConfirmedEventType, "expedition_id", expID.String()); n != 1 {
+			t.Fatalf("confirmed outbox count = %d, want 1", n)
+		}
+		if n := countOutboxByField(t, pool, "ship.status_updated", "user_id", userB.String()); n != 0 {
+			t.Fatalf("loser ship emitted ship.status_updated (%d)", n)
 		}
 	})
 
 	t.Run("commit_failure_rolls_back_ship_ledger_and_outbox", func(t *testing.T) {
+		userID := uuid.New()
 		expID := uuid.New()
-		beforeShip := readShipRow(t, pool, otherUserID)
-		beforeConfirmed := countOutboxByType(t, pool, events.ExpeditionFundingConfirmedEventType)
 		eventID := uuid.New()
+		provisionShip(t, pool, userID, 100, 10, 1)
 
 		failStarter := pgtest.NewCommitFailure(pool, errors.New("simulated commit failure"))
 		failHandler := consumer.NewExpeditionFundingRequestedHandler(failStarter, idempFactory)
 		if err := failHandler(t.Context(), events.ExpeditionFundingRequestedEventType, marshalEnvelope(t, eventID, events.ExpeditionFundingRequestedEventType, events.ExpeditionFundingRequested{
-			Version: events.ExpeditionFundingVersion1, ExpeditionID: expID.String(), UserID: otherUserID.String(), MaterialsInvested: 3,
+			Version: events.ExpeditionFundingVersion1, ExpeditionID: expID.String(), UserID: userID.String(), MaterialsInvested: 3,
 		})); err == nil {
 			t.Fatal("expected commit failure error")
 		}
 
-		if got := readShipRow(t, pool, otherUserID); got != beforeShip {
-			t.Fatalf("commit failure mutated ship: %+v != %+v", got, beforeShip)
+		if got := readShipRow(t, pool, userID); got != (shipRow{HullHealth: 100, MaterialsBalance: 10, Revision: 1}) {
+			t.Fatalf("commit failure mutated ship: %+v", got)
+		}
+		if n := countProcessedEvent(t, pool, eventID); n != 0 {
+			t.Fatalf("commit failure recorded processed_events (%d)", n)
 		}
 		if n := len(readLedgerRows(t, pool, expID)); n != 0 {
 			t.Fatalf("commit failure wrote %d ledger rows", n)
 		}
-		if got := countOutboxByType(t, pool, events.ExpeditionFundingConfirmedEventType); got != beforeConfirmed {
-			t.Fatalf("commit failure staged confirmed event: %d != %d", got, beforeConfirmed)
+		if got := countOutboxByField(t, pool, events.ExpeditionFundingConfirmedEventType, "expedition_id", expID.String()); got != 0 {
+			t.Fatalf("commit failure staged confirmed event: %d", got)
+		}
+		if got := countOutboxByField(t, pool, "ship.status_updated", "user_id", userID.String()); got != 0 {
+			t.Fatalf("commit failure staged ship.status_updated: %d", got)
 		}
 	})
 }

@@ -67,27 +67,31 @@ func NewDailyCompletedHandler(
 // same transaction as the ship mutation. The shared drainer publishes it after
 // the transaction commits.
 func stageShipStatus(ctx context.Context, tx pgx.Tx, userID string, ship database.Ship) error {
-	payload, err := json.Marshal(events.ShipStatusUpdated{
+	return stageOutboxEvent(ctx, database.New(tx), shipStatusUpdatedEventType, events.ShipStatusUpdated{
 		Version:          events.ShipStatusUpdatedVersion2,
 		UserID:           userID,
 		HullHealth:       int(ship.HullHealth),
 		MaterialsBalance: int(ship.MaterialsBalance),
 		Revision:         ship.Revision,
 	})
+}
+
+func stageOutboxEvent(ctx context.Context, q *database.Queries, eventType string, event any) error {
+	payload, err := json.Marshal(event)
 	if err != nil {
-		return fmt.Errorf("marshal ship status: %w", err)
+		return fmt.Errorf("marshal %s: %w", eventType, err)
 	}
 	requestID := sharedhttp.RequestIDFromContext(ctx)
 	traceparent, tracestate := telemetry.InjectTraceContext(ctx)
-	if err := database.New(tx).InsertOutbox(ctx, database.InsertOutboxParams{
+	if err := q.InsertOutbox(ctx, database.InsertOutboxParams{
 		EventID:     pgtype.UUID{Bytes: uuid.New(), Valid: true},
-		EventType:   shipStatusUpdatedEventType,
+		EventType:   eventType,
 		Payload:     payload,
 		RequestID:   pgtype.Text{String: requestID, Valid: requestID != ""},
 		Traceparent: pgtype.Text{String: traceparent, Valid: traceparent != ""},
 		Tracestate:  pgtype.Text{String: tracestate, Valid: tracestate != ""},
 	}); err != nil {
-		return fmt.Errorf("insert ship status outbox event: %w", err)
+		return fmt.Errorf("insert %s outbox event: %w", eventType, err)
 	}
 	return nil
 }

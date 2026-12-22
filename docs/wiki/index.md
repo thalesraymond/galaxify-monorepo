@@ -41,9 +41,9 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
   protocol (`FUNDING_PENDING` → `IN_FLIGHT | FUNDING_REJECTED`), `expedition_id`
   Ship funding ledger, nullable `resolve_at` anchored at confirmation,
   authoritative `hull_health` recalculation, and three-event contract; approved
-  contract, not implemented (tracked in #335, #348, #355). On 2026-12-21, #335
-  implemented the `pkg/events` v1 funding contracts, `ship-service`
-  `expedition_funding_ledger` (`007_expedition_funding_ledger.sql`),
+  contract, not implemented (tracked in #335, #348, #355). Superseded for #335
+  on 2026-12-21: #335 implemented the `pkg/events` v1 funding contracts,
+  `ship-service` `expedition_funding_ledger` (`007_expedition_funding_ledger.sql`),
   `FOR UPDATE` spending serialization with conditional debits, and
   `expedition.funding_requested` consumer (keeping legacy `expedition.launched`
   registered during rollout); #348 and #355 remain pending.

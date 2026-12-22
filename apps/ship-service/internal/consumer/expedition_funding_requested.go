@@ -2,7 +2,6 @@ package consumer
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -14,7 +13,6 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/apps/ship-service/internal/database"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
-	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 const (
@@ -89,7 +87,7 @@ func HandleExpeditionFundingRequested(
 		}); err != nil {
 			return fmt.Errorf("insert rejected funding ledger: %w", err)
 		}
-		return stageFundingEvent(ctx, q, events.ExpeditionFundingRejectedEventType, events.ExpeditionFundingRejected{
+		return stageOutboxEvent(ctx, q, events.ExpeditionFundingRejectedEventType, events.ExpeditionFundingRejected{
 			Version:           events.ExpeditionFundingVersion1,
 			ExpeditionID:      canonicalExpeditionID,
 			UserID:            canonicalUserID,
@@ -117,7 +115,7 @@ func HandleExpeditionFundingRequested(
 		return fmt.Errorf("insert confirmed funding ledger: %w", err)
 	}
 
-	if err := stageFundingEvent(ctx, q, events.ExpeditionFundingConfirmedEventType, events.ExpeditionFundingConfirmed{
+	if err := stageOutboxEvent(ctx, q, events.ExpeditionFundingConfirmedEventType, events.ExpeditionFundingConfirmed{
 		Version:           events.ExpeditionFundingVersion1,
 		ExpeditionID:      canonicalExpeditionID,
 		UserID:            canonicalUserID,
@@ -153,7 +151,7 @@ func checkFundingLedger(
 	expeditionID pgtype.UUID,
 	userID pgtype.UUID,
 	materialsInvested int32,
-	rawExpeditionID string,
+	canonicalExpeditionID string,
 ) (bool, error) {
 	existing, err := q.GetFundingLedgerByExpedition(ctx, expeditionID)
 	if err != nil {
@@ -163,27 +161,7 @@ func checkFundingLedger(
 		return false, fmt.Errorf("get funding ledger: %w", err)
 	}
 	if existing.UserID != userID || existing.MaterialsInvested != materialsInvested {
-		return false, events.NonRetryable(fmt.Errorf("funding ledger conflict for expedition_id %s", rawExpeditionID))
+		return false, events.NonRetryable(fmt.Errorf("funding ledger conflict for expedition_id %s", canonicalExpeditionID))
 	}
 	return true, nil
-}
-
-func stageFundingEvent(ctx context.Context, q *database.Queries, eventType string, event any) error {
-	payload, err := json.Marshal(event)
-	if err != nil {
-		return fmt.Errorf("marshal %s: %w", eventType, err)
-	}
-	requestID := sharedhttp.RequestIDFromContext(ctx)
-	traceparent, tracestate := telemetry.InjectTraceContext(ctx)
-	if err := q.InsertOutbox(ctx, database.InsertOutboxParams{
-		EventID:     pgtype.UUID{Bytes: uuid.New(), Valid: true},
-		EventType:   eventType,
-		Payload:     payload,
-		RequestID:   pgtype.Text{String: requestID, Valid: requestID != ""},
-		Traceparent: pgtype.Text{String: traceparent, Valid: traceparent != ""},
-		Tracestate:  pgtype.Text{String: tracestate, Valid: tracestate != ""},
-	}); err != nil {
-		return fmt.Errorf("insert %s outbox event: %w", eventType, err)
-	}
-	return nil
 }
