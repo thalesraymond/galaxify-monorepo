@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/thalesraymond/galaxify-monorepo/apps/daily-service/internal/database"
@@ -117,29 +118,126 @@ func TestDailyManager_ActivateSafeOrbit(t *testing.T) {
 
 	t.Run("rejects ends_at sooner than 1 hour", func(t *testing.T) {
 		endsAt := now.Add(59*time.Minute + 59*time.Second)
+		tx := &fakeTx{}
 		store := &mockStore{
 			lockUserCache: func(_ context.Context, id pgtype.UUID) (pgtype.UUID, error) { return id, nil },
 		}
-		mgr := NewDailyManager(&fakeTxStarter{}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return now }))
+		mgr := NewDailyManager(&fakeTxStarter{tx: tx}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return now }))
 
 		_, err := mgr.ActivateSafeOrbit(context.Background(), ActivateSafeOrbitInput{UserID: userID, EndsAt: &endsAt})
 		if !errors.Is(err, ErrSafeOrbitMinDuration) {
 			t.Fatalf("error = %v, want ErrSafeOrbitMinDuration", err)
 		}
+		if tx.committed {
+			t.Error("expected tx not to commit")
+		}
 	})
 
 	t.Run("rejects when already active", func(t *testing.T) {
+		tx := &fakeTx{}
 		store := &mockStore{
 			lockUserCache: func(_ context.Context, id pgtype.UUID) (pgtype.UUID, error) { return id, nil },
 			getActiveSafeOrbit: func(context.Context, database.GetActiveSafeOrbitParams) (database.SafeOrbitInterval, error) {
 				return database.SafeOrbitInterval{ID: pgtype.UUID{Bytes: intervalID, Valid: true}}, nil
 			},
 		}
-		mgr := NewDailyManager(&fakeTxStarter{}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return now }))
+		mgr := NewDailyManager(&fakeTxStarter{tx: tx}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return now }))
 
 		_, err := mgr.ActivateSafeOrbit(context.Background(), ActivateSafeOrbitInput{UserID: userID})
 		if !errors.Is(err, ErrSafeOrbitAlreadyActive) {
 			t.Fatalf("error = %v, want ErrSafeOrbitAlreadyActive", err)
+		}
+		if tx.committed {
+			t.Error("expected tx not to commit")
+		}
+	})
+
+	t.Run("maps active unique constraint violation to ErrSafeOrbitAlreadyActive", func(t *testing.T) {
+		tx := &fakeTx{}
+		store := &mockStore{
+			lockUserCache: func(_ context.Context, id pgtype.UUID) (pgtype.UUID, error) { return id, nil },
+			getActiveSafeOrbit: func(context.Context, database.GetActiveSafeOrbitParams) (database.SafeOrbitInterval, error) {
+				return database.SafeOrbitInterval{}, pgx.ErrNoRows
+			},
+			createSafeOrbit: func(context.Context, database.CreateSafeOrbitParams) (database.SafeOrbitInterval, error) {
+				return database.SafeOrbitInterval{}, &pgconn.PgError{Code: "23505", ConstraintName: "safe_orbit_intervals_active_user_idx"}
+			},
+		}
+		mgr := NewDailyManager(&fakeTxStarter{tx: tx}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return now }))
+
+		_, err := mgr.ActivateSafeOrbit(context.Background(), ActivateSafeOrbitInput{UserID: userID})
+		if !errors.Is(err, ErrSafeOrbitAlreadyActive) {
+			t.Fatalf("error = %v, want ErrSafeOrbitAlreadyActive", err)
+		}
+		if tx.committed {
+			t.Error("expected tx not to commit")
+		}
+	})
+
+	t.Run("does not mask unrelated 23505 constraint violations", func(t *testing.T) {
+		tx := &fakeTx{}
+		unrelated := &pgconn.PgError{Code: "23505", ConstraintName: "safe_orbit_intervals_pkey"}
+		store := &mockStore{
+			lockUserCache: func(_ context.Context, id pgtype.UUID) (pgtype.UUID, error) { return id, nil },
+			getActiveSafeOrbit: func(context.Context, database.GetActiveSafeOrbitParams) (database.SafeOrbitInterval, error) {
+				return database.SafeOrbitInterval{}, pgx.ErrNoRows
+			},
+			createSafeOrbit: func(context.Context, database.CreateSafeOrbitParams) (database.SafeOrbitInterval, error) {
+				return database.SafeOrbitInterval{}, unrelated
+			},
+		}
+		mgr := NewDailyManager(&fakeTxStarter{tx: tx}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return now }))
+
+		_, err := mgr.ActivateSafeOrbit(context.Background(), ActivateSafeOrbitInput{UserID: userID})
+		if errors.Is(err, ErrSafeOrbitAlreadyActive) || !errors.Is(err, unrelated) {
+			t.Fatalf("error = %v, want wrapped unrelated PgError", err)
+		}
+		if tx.committed {
+			t.Error("expected tx not to commit")
+		}
+	})
+
+	t.Run("returns commit error on activate", func(t *testing.T) {
+		commitErr := errors.New("commit failed")
+		tx := &fakeTxWithCommitError{err: commitErr}
+		store := &mockStore{
+			lockUserCache: func(_ context.Context, id pgtype.UUID) (pgtype.UUID, error) { return id, nil },
+			getActiveSafeOrbit: func(context.Context, database.GetActiveSafeOrbitParams) (database.SafeOrbitInterval, error) {
+				return database.SafeOrbitInterval{}, pgx.ErrNoRows
+			},
+			createSafeOrbit: func(_ context.Context, arg database.CreateSafeOrbitParams) (database.SafeOrbitInterval, error) {
+				return database.SafeOrbitInterval{ID: pgtype.UUID{Bytes: intervalID, Valid: true}, UserID: arg.UserID, StartsAt: arg.StartsAt}, nil
+			},
+		}
+		mgr := NewDailyManager(&fakeTxStarter{tx: tx}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return now }))
+
+		_, err := mgr.ActivateSafeOrbit(context.Background(), ActivateSafeOrbitInput{UserID: userID})
+		if !errors.Is(err, commitErr) {
+			t.Fatalf("error = %v, want errors.Is commitErr", err)
+		}
+	})
+
+	t.Run("returns non-ErrNoRows errors from lock and lookup", func(t *testing.T) {
+		lockErr := errors.New("lock boom")
+		tx := &fakeTx{}
+		store := &mockStore{
+			lockUserCache: func(context.Context, pgtype.UUID) (pgtype.UUID, error) { return pgtype.UUID{}, lockErr },
+		}
+		mgr := NewDailyManager(&fakeTxStarter{tx: tx}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return now }))
+		if _, err := mgr.ActivateSafeOrbit(context.Background(), ActivateSafeOrbitInput{UserID: userID}); !errors.Is(err, lockErr) {
+			t.Fatalf("lock error = %v, want lockErr", err)
+		}
+		if tx.committed {
+			t.Error("expected tx not to commit")
+		}
+
+		lookupErr := errors.New("lookup boom")
+		store.lockUserCache = func(_ context.Context, id pgtype.UUID) (pgtype.UUID, error) { return id, nil }
+		store.getActiveSafeOrbit = func(context.Context, database.GetActiveSafeOrbitParams) (database.SafeOrbitInterval, error) {
+			return database.SafeOrbitInterval{}, lookupErr
+		}
+		if _, err := mgr.ActivateSafeOrbit(context.Background(), ActivateSafeOrbitInput{UserID: userID}); !errors.Is(err, lookupErr) {
+			t.Fatalf("lookup error = %v, want lookupErr", err)
 		}
 	})
 
@@ -189,22 +287,27 @@ func TestDailyManager_ExitSafeOrbit(t *testing.T) {
 	startsAt := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 
 	t.Run("not active returns ErrSafeOrbitNotActive", func(t *testing.T) {
+		tx := &fakeTx{}
 		store := &mockStore{
 			lockUserCache: func(_ context.Context, id pgtype.UUID) (pgtype.UUID, error) { return id, nil },
 			getActiveSafeOrbit: func(context.Context, database.GetActiveSafeOrbitParams) (database.SafeOrbitInterval, error) {
 				return database.SafeOrbitInterval{}, pgx.ErrNoRows
 			},
 		}
-		mgr := NewDailyManager(&fakeTxStarter{}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return startsAt.Add(2 * time.Hour) }))
+		mgr := NewDailyManager(&fakeTxStarter{tx: tx}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return startsAt.Add(2 * time.Hour) }))
 
 		_, err := mgr.ExitSafeOrbit(context.Background(), userID)
 		if !errors.Is(err, ErrSafeOrbitNotActive) {
 			t.Fatalf("error = %v, want ErrSafeOrbitNotActive", err)
 		}
+		if tx.committed {
+			t.Error("expected tx not to commit")
+		}
 	})
 
 	t.Run("before 1 hour returns ErrSafeOrbitMinDuration", func(t *testing.T) {
 		now := startsAt.Add(59 * time.Minute)
+		tx := &fakeTx{}
 		store := &mockStore{
 			lockUserCache: func(_ context.Context, id pgtype.UUID) (pgtype.UUID, error) { return id, nil },
 			getActiveSafeOrbit: func(context.Context, database.GetActiveSafeOrbitParams) (database.SafeOrbitInterval, error) {
@@ -215,11 +318,38 @@ func TestDailyManager_ExitSafeOrbit(t *testing.T) {
 				}, nil
 			},
 		}
-		mgr := NewDailyManager(&fakeTxStarter{}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return now }))
+		mgr := NewDailyManager(&fakeTxStarter{tx: tx}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return now }))
 
 		_, err := mgr.ExitSafeOrbit(context.Background(), userID)
 		if !errors.Is(err, ErrSafeOrbitMinDuration) {
 			t.Fatalf("error = %v, want ErrSafeOrbitMinDuration", err)
+		}
+		if tx.committed {
+			t.Error("expected tx not to commit")
+		}
+	})
+
+	t.Run("returns commit error on exit", func(t *testing.T) {
+		now := startsAt.Add(time.Hour)
+		commitErr := errors.New("exit commit failed")
+		tx := &fakeTxWithCommitError{err: commitErr}
+		store := &mockStore{
+			lockUserCache: func(_ context.Context, id pgtype.UUID) (pgtype.UUID, error) { return id, nil },
+			getActiveSafeOrbit: func(context.Context, database.GetActiveSafeOrbitParams) (database.SafeOrbitInterval, error) {
+				return database.SafeOrbitInterval{
+					ID:       pgtype.UUID{Bytes: intervalID, Valid: true},
+					UserID:   pgtype.UUID{Bytes: userID, Valid: true},
+					StartsAt: pgtype.Timestamptz{Time: startsAt, Valid: true},
+				}, nil
+			},
+			exitSafeOrbit: func(_ context.Context, arg database.ExitSafeOrbitParams) (database.SafeOrbitInterval, error) {
+				return database.SafeOrbitInterval{ID: arg.ID, UserID: arg.UserID, StartsAt: pgtype.Timestamptz{Time: startsAt, Valid: true}, EndsAt: arg.EndsAt}, nil
+			},
+		}
+		mgr := NewDailyManager(&fakeTxStarter{tx: tx}, func(pgx.Tx) Store { return store }, store, WithDailyManagerClock(func() time.Time { return now }))
+
+		if _, err := mgr.ExitSafeOrbit(context.Background(), userID); !errors.Is(err, commitErr) {
+			t.Fatalf("error = %v, want errors.Is commitErr", err)
 		}
 	})
 

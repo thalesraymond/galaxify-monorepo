@@ -621,6 +621,7 @@ func TestWorkerTickSafeOrbitMixedBatch(t *testing.T) {
 
 func TestWorkerTickSafeOrbitErrors(t *testing.T) {
 	t.Run("IsUserInSafeOrbitAt error", func(t *testing.T) {
+		wantErr := errors.New("safe orbit lookup failed")
 		store := &mockStore{
 			withTx: func(ctx context.Context, fn func(Tx) error) error {
 				return fn(&mockTx{
@@ -628,15 +629,15 @@ func TestWorkerTickSafeOrbitErrors(t *testing.T) {
 						return []database.ListPendingExpiredDailiesRow{{ID: pgUUID(dailyID), UserID: pgUUID(userID), DueDate: pgtype.Timestamptz{Time: fixedNow.Add(-time.Hour), Valid: true}}}, nil
 					},
 					isUserInSafeOrbitAt: func(context.Context, pgtype.UUID, time.Time) (bool, error) {
-						return false, errors.New("safe orbit lookup failed")
+						return false, wantErr
 					},
 				})
 			},
 		}
 		drainer := &mockDrainer{}
 		worker := NewMissedDailyWorker(store, drainer, WithLogger(newSilentLogger()), WithClock(func() time.Time { return fixedNow }))
-		if err := worker.Tick(context.Background()); err == nil {
-			t.Fatal("expected error from IsUserInSafeOrbitAt")
+		if err := worker.Tick(context.Background()); !errors.Is(err, wantErr) {
+			t.Fatalf("error = %v, want errors.Is(wantErr)", err)
 		}
 		if drainer.calls != 0 {
 			t.Errorf("Drain calls = %d, want 0", drainer.calls)
@@ -644,6 +645,7 @@ func TestWorkerTickSafeOrbitErrors(t *testing.T) {
 	})
 
 	t.Run("SkipPendingDaily error", func(t *testing.T) {
+		wantErr := errors.New("skip write failed")
 		store := &mockStore{
 			withTx: func(ctx context.Context, fn func(Tx) error) error {
 				return fn(&mockTx{
@@ -654,15 +656,15 @@ func TestWorkerTickSafeOrbitErrors(t *testing.T) {
 						return true, nil
 					},
 					skipPendingDaily: func(context.Context, database.ListPendingExpiredDailiesRow, time.Time) error {
-						return errors.New("skip write failed")
+						return wantErr
 					},
 				})
 			},
 		}
 		drainer := &mockDrainer{}
 		worker := NewMissedDailyWorker(store, drainer, WithLogger(newSilentLogger()), WithClock(func() time.Time { return fixedNow }))
-		if err := worker.Tick(context.Background()); err == nil {
-			t.Fatal("expected error from SkipPendingDaily")
+		if err := worker.Tick(context.Background()); !errors.Is(err, wantErr) {
+			t.Fatalf("error = %v, want errors.Is(wantErr)", err)
 		}
 		if drainer.calls != 0 {
 			t.Errorf("Drain calls = %d, want 0", drainer.calls)

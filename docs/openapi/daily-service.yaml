@@ -174,7 +174,7 @@ paths:
         `cursor` field error.
       tags: [dailies]
       x-implementation-status: implemented
-      x-ticket: "#150"
+      x-ticket: "#150, #341"
       security:
         - bearerAuth: []
       parameters:
@@ -465,7 +465,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "409":
-          $ref: "#/components/responses/SafeOrbitConflict"
+          $ref: "#/components/responses/SafeOrbitAlreadyActive"
         "422":
           $ref: "#/components/responses/ValidationFailed"
         "500":
@@ -505,7 +505,7 @@ paths:
         "404":
           $ref: "#/components/responses/SafeOrbitNotFound"
         "409":
-          $ref: "#/components/responses/SafeOrbitConflict"
+          $ref: "#/components/responses/SafeOrbitMinDuration"
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
@@ -962,9 +962,19 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
 
-    SafeOrbitConflict:
+    SafeOrbitAlreadyActive:
+      description: Safe Orbit is already active. Code SAFE_ORBIT_ALREADY_ACTIVE.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    SafeOrbitMinDuration:
       description: >-
-        Safe Orbit state conflict. Codes: SAFE_ORBIT_ALREADY_ACTIVE,
+        Safe Orbit cannot exit before its 1-hour minimum duration. Code
         SAFE_ORBIT_MIN_DURATION.
       headers:
         X-Request-Id:

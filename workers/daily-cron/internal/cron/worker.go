@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
@@ -147,17 +148,11 @@ func (w *Worker) markBatch(ctx context.Context, now time.Time) (markBatchStats, 
 			itemCtx, span := otel.Tracer("galaxify/daily-cron").Start(ctx, "daily.rollover")
 			inSafeOrbit, err := tx.IsUserInSafeOrbitAt(itemCtx, daily.UserID, daily.DueDate.Time)
 			if err != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
-				span.End()
-				return err
+				return failRolloverSpan(span, err)
 			}
 			if inSafeOrbit {
 				if err := tx.SkipPendingDaily(itemCtx, daily, now); err != nil {
-					span.RecordError(err)
-					span.SetStatus(codes.Error, err.Error())
-					span.End()
-					return err
+					return failRolloverSpan(span, err)
 				}
 				stats.skipped++
 				span.End()
@@ -166,16 +161,10 @@ func (w *Worker) markBatch(ctx context.Context, now time.Time) (markBatchStats, 
 
 			damage, err := tx.GetDamageAmount(itemCtx, daily.Difficulty)
 			if err != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
-				span.End()
-				return err
+				return failRolloverSpan(span, err)
 			}
 			if err := tx.RollOverPendingDaily(itemCtx, daily, now); err != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
-				span.End()
-				return err
+				return failRolloverSpan(span, err)
 			}
 			payload, err := json.Marshal(events.DailyMissed{
 				Version:      1,
@@ -184,10 +173,7 @@ func (w *Worker) markBatch(ctx context.Context, now time.Time) (markBatchStats, 
 				DamageAmount: int(damage),
 			})
 			if err != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
-				span.End()
-				return fmt.Errorf("marshal daily.missed event: %w", err)
+				return failRolloverSpan(span, fmt.Errorf("marshal daily.missed event: %w", err))
 			}
 			traceparent, tracestate := telemetry.InjectTraceContext(itemCtx)
 			if err := tx.InsertOutbox(itemCtx, database.InsertOutboxParams{
@@ -197,10 +183,7 @@ func (w *Worker) markBatch(ctx context.Context, now time.Time) (markBatchStats, 
 				Traceparent: pgtype.Text{String: traceparent, Valid: traceparent != ""},
 				Tracestate:  pgtype.Text{String: tracestate, Valid: tracestate != ""},
 			}); err != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
-				span.End()
-				return err
+				return failRolloverSpan(span, err)
 			}
 			stats.missed++
 			span.End()
@@ -212,6 +195,13 @@ func (w *Worker) markBatch(ctx context.Context, now time.Time) (markBatchStats, 
 		return markBatchStats{}, err
 	}
 	return stats, nil
+}
+
+func failRolloverSpan(span trace.Span, err error) error {
+	span.RecordError(err)
+	span.SetStatus(codes.Error, err.Error())
+	span.End()
+	return err
 }
 
 // resetCompletedBatch resets up to batchSize expired completed dailies to PENDING

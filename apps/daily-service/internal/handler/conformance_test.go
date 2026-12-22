@@ -391,6 +391,9 @@ func TestOpenAPIConformance(t *testing.T) {
 			name: "history filtered by skipped status", method: http.MethodGet, target: "/dailies/history?status=SKIPPED",
 			configure: func(m *mockDailyManager) {
 				m.listHistory = func(_ context.Context, _ uuid.UUID, query daily.HistoryQuery) (daily.HistoryPage, error) {
+					if query.Status == nil || *query.Status != daily.StatusSkipped {
+						return daily.HistoryPage{}, errors.New("unexpected status filter")
+					}
 					return daily.HistoryPage{Items: []daily.DailyHistory{skippedHistory}}, nil
 				}
 			},

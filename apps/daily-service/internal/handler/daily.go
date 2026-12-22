@@ -165,13 +165,17 @@ func (req updateDailyRequest) deadlineFields() deadlineFields {
 	}
 }
 
-func (h *DailyHandler) parseUserID(w http.ResponseWriter, userID string) (uuid.UUID, bool) {
+func parseUserID(w http.ResponseWriter, userID string) (uuid.UUID, bool) {
 	id, err := uuid.Parse(userID)
 	if err != nil {
 		sharedhttp.WriteValidationError(w, map[string]string{"user_id": "invalid UUID"})
 		return uuid.Nil, false
 	}
 	return id, true
+}
+
+func (h *DailyHandler) parseUserID(w http.ResponseWriter, userID string) (uuid.UUID, bool) {
+	return parseUserID(w, userID)
 }
 
 func (h *DailyHandler) parsePathID(w http.ResponseWriter, rawID string) (uuid.UUID, bool) {

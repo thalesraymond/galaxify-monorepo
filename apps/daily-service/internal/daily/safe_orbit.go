@@ -107,7 +107,7 @@ func (m *DailyManager) ActivateSafeOrbit(ctx context.Context, input ActivateSafe
 	})
 	if err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "safe_orbit_intervals_active_user_idx" {
 			return SafeOrbitState{}, ErrSafeOrbitAlreadyActive
 		}
 		return SafeOrbitState{}, fmt.Errorf("create safe orbit: %w", err)

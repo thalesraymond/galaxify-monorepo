@@ -60,8 +60,8 @@ func newTestSafeOrbitRouter(t *testing.T, manager safeOrbitManager) (http.Handle
 func TestSafeOrbitEndpoints(t *testing.T) {
 	userID := uuid.New()
 	intervalID := uuid.New()
-	startsAt := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
-	endsAt := startsAt.Add(2 * time.Hour)
+	startsAt := time.Date(2026, 12, 21, 10, 0, 0, 900_000_000, time.UTC)
+	endsAt := time.Date(2026, 12, 21, 12, 0, 0, 500_000_000, time.UTC)
 	activeOpen := daily.SafeOrbitState{
 		Active: true,
 		Interval: &daily.SafeOrbitInterval{
@@ -94,6 +94,7 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 		method         string
 		path           string
 		body           string
+		noAuth         bool
 		setup          func(*mockSafeOrbitManager)
 		wantStatus     int
 		wantErrorCode  string
@@ -101,11 +102,38 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 		assertBody     func(t *testing.T, resp safeOrbitResponse)
 	}{
 		{
+			name:          "get missing auth returns 401",
+			method:        http.MethodGet,
+			path:          "/safe-orbit",
+			noAuth:        true,
+			wantStatus:    http.StatusUnauthorized,
+			wantErrorCode: "AUTH_MISSING_HEADER",
+		},
+		{
+			name:          "activate missing auth returns 401",
+			method:        http.MethodPost,
+			path:          "/safe-orbit",
+			noAuth:        true,
+			wantStatus:    http.StatusUnauthorized,
+			wantErrorCode: "AUTH_MISSING_HEADER",
+		},
+		{
+			name:          "exit missing auth returns 401",
+			method:        http.MethodPost,
+			path:          "/safe-orbit/exit",
+			noAuth:        true,
+			wantStatus:    http.StatusUnauthorized,
+			wantErrorCode: "AUTH_MISSING_HEADER",
+		},
+		{
 			name:   "get inactive safe orbit",
 			method: http.MethodGet,
 			path:   "/safe-orbit",
 			setup: func(m *mockSafeOrbitManager) {
-				m.get = func(context.Context, uuid.UUID) (daily.SafeOrbitState, error) {
+				m.get = func(_ context.Context, gotUserID uuid.UUID) (daily.SafeOrbitState, error) {
+					if gotUserID != userID {
+						t.Errorf("userID = %v, want %v", gotUserID, userID)
+					}
 					return daily.SafeOrbitState{Active: false, Interval: nil}, nil
 				}
 			},
@@ -117,11 +145,14 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 			},
 		},
 		{
-			name:   "get active safe orbit",
+			name:   "get active safe orbit preserves sub-second precision",
 			method: http.MethodGet,
 			path:   "/safe-orbit",
 			setup: func(m *mockSafeOrbitManager) {
-				m.get = func(context.Context, uuid.UUID) (daily.SafeOrbitState, error) {
+				m.get = func(_ context.Context, gotUserID uuid.UUID) (daily.SafeOrbitState, error) {
+					if gotUserID != userID {
+						t.Errorf("userID = %v, want %v", gotUserID, userID)
+					}
 					return activeScheduled, nil
 				}
 			},
@@ -130,10 +161,25 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 				if !resp.Active || resp.Interval == nil {
 					t.Fatalf("resp = %+v, want active interval", resp)
 				}
-				if resp.Interval.ID != intervalID.String() || resp.Interval.EndsAt == nil || *resp.Interval.EndsAt != endsAt.Format(time.RFC3339) {
-					t.Fatalf("interval = %+v", resp.Interval)
+				if resp.Interval.StartsAt != startsAt.Format(time.RFC3339Nano) {
+					t.Errorf("starts_at = %q, want %q", resp.Interval.StartsAt, startsAt.Format(time.RFC3339Nano))
+				}
+				if resp.Interval.ID != intervalID.String() || resp.Interval.EndsAt == nil || *resp.Interval.EndsAt != endsAt.Format(time.RFC3339Nano) {
+					t.Fatalf("interval = %+v, want ends_at %q", resp.Interval, endsAt.Format(time.RFC3339Nano))
 				}
 			},
+		},
+		{
+			name:   "get internal error returns 500",
+			method: http.MethodGet,
+			path:   "/safe-orbit",
+			setup: func(m *mockSafeOrbitManager) {
+				m.get = func(context.Context, uuid.UUID) (daily.SafeOrbitState, error) {
+					return daily.SafeOrbitState{}, errors.New("db down")
+				}
+			},
+			wantStatus:    http.StatusInternalServerError,
+			wantErrorCode: "INTERNAL_ERROR",
 		},
 		{
 			name:   "activate open-ended with empty body",
@@ -141,6 +187,9 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 			path:   "/safe-orbit",
 			setup: func(m *mockSafeOrbitManager) {
 				m.activate = func(_ context.Context, input daily.ActivateSafeOrbitInput) (daily.SafeOrbitState, error) {
+					if input.UserID != userID {
+						t.Errorf("input.UserID = %v, want %v", input.UserID, userID)
+					}
 					if input.EndsAt != nil {
 						t.Errorf("EndsAt = %v, want nil", input.EndsAt)
 					}
@@ -152,6 +201,9 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 				if !resp.Active || resp.Interval == nil || resp.Interval.EndsAt != nil {
 					t.Fatalf("resp = %+v, want active open-ended interval", resp)
 				}
+				if resp.Interval.StartsAt != startsAt.Format(time.RFC3339Nano) {
+					t.Errorf("starts_at = %q, want %q", resp.Interval.StartsAt, startsAt.Format(time.RFC3339Nano))
+				}
 			},
 		},
 		{
@@ -161,8 +213,8 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 			body:   `{"ends_at":null}`,
 			setup: func(m *mockSafeOrbitManager) {
 				m.activate = func(_ context.Context, input daily.ActivateSafeOrbitInput) (daily.SafeOrbitState, error) {
-					if input.EndsAt != nil {
-						t.Errorf("EndsAt = %v, want nil", input.EndsAt)
+					if input.UserID != userID || input.EndsAt != nil {
+						t.Errorf("input = %+v, want userID=%v ends_at=nil", input, userID)
 					}
 					return activeOpen, nil
 				}
@@ -170,19 +222,43 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 			wantStatus: http.StatusCreated,
 		},
 		{
-			name:   "activate scheduled accepts fractional RFC3339",
+			name:   "activate scheduled accepts and round-trips fractional RFC3339",
 			method: http.MethodPost,
 			path:   "/safe-orbit",
 			body:   `{"ends_at":"2026-12-21T12:00:00.500Z"}`,
 			setup: func(m *mockSafeOrbitManager) {
 				m.activate = func(_ context.Context, input daily.ActivateSafeOrbitInput) (daily.SafeOrbitState, error) {
-					if input.EndsAt == nil || input.EndsAt.Nanosecond() != 500_000_000 {
-						t.Errorf("EndsAt = %v, want .500Z", input.EndsAt)
+					if input.UserID != userID {
+						t.Errorf("input.UserID = %v, want %v", input.UserID, userID)
+					}
+					if input.EndsAt == nil || !input.EndsAt.Equal(endsAt) {
+						t.Errorf("EndsAt = %v, want %v", input.EndsAt, endsAt)
 					}
 					return activeScheduled, nil
 				}
 			},
 			wantStatus: http.StatusCreated,
+			assertBody: func(t *testing.T, resp safeOrbitResponse) {
+				if resp.Interval == nil || resp.Interval.EndsAt == nil || *resp.Interval.EndsAt != endsAt.Format(time.RFC3339Nano) {
+					t.Fatalf("interval = %+v, want ends_at %q", resp.Interval, endsAt.Format(time.RFC3339Nano))
+				}
+			},
+		},
+		{
+			name:           "activate rejects unknown field end_at typo",
+			method:         http.MethodPost,
+			path:           "/safe-orbit",
+			body:           `{"end_at":"2026-12-21T12:00:00Z"}`,
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"body": "invalid JSON body"},
+		},
+		{
+			name:           "activate rejects unknown field starts_at retroactivity attempt",
+			method:         http.MethodPost,
+			path:           "/safe-orbit",
+			body:           `{"starts_at":"2020-01-01T00:00:00Z"}`,
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"body": "invalid JSON body"},
 		},
 		{
 			name:           "activate rejects invalid JSON body",
@@ -214,7 +290,11 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 			path:   "/safe-orbit",
 			body:   `{"ends_at":"2026-12-21T10:30:00Z"}`,
 			setup: func(m *mockSafeOrbitManager) {
-				m.activate = func(context.Context, daily.ActivateSafeOrbitInput) (daily.SafeOrbitState, error) {
+				wantEndsAt := time.Date(2026, 12, 21, 10, 30, 0, 0, time.UTC)
+				m.activate = func(_ context.Context, input daily.ActivateSafeOrbitInput) (daily.SafeOrbitState, error) {
+					if input.UserID != userID || input.EndsAt == nil || !input.EndsAt.Equal(wantEndsAt) {
+						t.Errorf("input = %+v, want userID=%v endsAt=%v", input, userID, wantEndsAt)
+					}
 					return daily.SafeOrbitState{}, daily.ErrSafeOrbitMinDuration
 				}
 			},
@@ -226,7 +306,10 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 			method: http.MethodPost,
 			path:   "/safe-orbit",
 			setup: func(m *mockSafeOrbitManager) {
-				m.activate = func(context.Context, daily.ActivateSafeOrbitInput) (daily.SafeOrbitState, error) {
+				m.activate = func(_ context.Context, input daily.ActivateSafeOrbitInput) (daily.SafeOrbitState, error) {
+					if input.UserID != userID {
+						t.Errorf("input.UserID = %v, want %v", input.UserID, userID)
+					}
 					return daily.SafeOrbitState{}, daily.ErrSafeOrbitAlreadyActive
 				}
 			},
@@ -246,11 +329,26 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 			wantErrorCode: "DAILY_PLAYER_NOT_READY",
 		},
 		{
+			name:   "activate internal error returns 500",
+			method: http.MethodPost,
+			path:   "/safe-orbit",
+			setup: func(m *mockSafeOrbitManager) {
+				m.activate = func(context.Context, daily.ActivateSafeOrbitInput) (daily.SafeOrbitState, error) {
+					return daily.SafeOrbitState{}, errors.New("db down")
+				}
+			},
+			wantStatus:    http.StatusInternalServerError,
+			wantErrorCode: "INTERNAL_ERROR",
+		},
+		{
 			name:   "exit succeeds",
 			method: http.MethodPost,
 			path:   "/safe-orbit/exit",
 			setup: func(m *mockSafeOrbitManager) {
-				m.exit = func(context.Context, uuid.UUID) (daily.SafeOrbitState, error) {
+				m.exit = func(_ context.Context, gotUserID uuid.UUID) (daily.SafeOrbitState, error) {
+					if gotUserID != userID {
+						t.Errorf("userID = %v, want %v", gotUserID, userID)
+					}
 					return exited, nil
 				}
 			},
@@ -258,6 +356,9 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 			assertBody: func(t *testing.T, resp safeOrbitResponse) {
 				if resp.Active || resp.Interval == nil || resp.Interval.EndsAt == nil {
 					t.Fatalf("resp = %+v, want exited interval", resp)
+				}
+				if *resp.Interval.EndsAt != endsAt.Format(time.RFC3339Nano) {
+					t.Errorf("ends_at = %q, want %q", *resp.Interval.EndsAt, endsAt.Format(time.RFC3339Nano))
 				}
 			},
 		},
@@ -297,6 +398,18 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 			wantStatus:    http.StatusServiceUnavailable,
 			wantErrorCode: "DAILY_PLAYER_NOT_READY",
 		},
+		{
+			name:   "exit internal error returns 500",
+			method: http.MethodPost,
+			path:   "/safe-orbit/exit",
+			setup: func(m *mockSafeOrbitManager) {
+				m.exit = func(context.Context, uuid.UUID) (daily.SafeOrbitState, error) {
+					return daily.SafeOrbitState{}, errors.New("db down")
+				}
+			},
+			wantStatus:    http.StatusInternalServerError,
+			wantErrorCode: "INTERNAL_ERROR",
+		},
 	}
 
 	for _, tc := range tests {
@@ -308,7 +421,9 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 			router, signer := newTestSafeOrbitRouter(t, mgr)
 			rec := httptest.NewRecorder()
 			req := sharedhttptest.NewRequest(t, tc.method, tc.path, tc.body)
-			req.Header.Set("Authorization", "Bearer "+signer.Token(userID.String()))
+			if !tc.noAuth {
+				req.Header.Set("Authorization", "Bearer "+signer.Token(userID.String()))
+			}
 
 			router.ServeHTTP(rec, req)
 			sharedhttptest.WantStatus(t, rec, tc.wantStatus)

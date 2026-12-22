@@ -18,7 +18,7 @@ Location: `apps/daily-service/sql/schema/`
 Tables:
 1. `users_cache`: Mirror of `user.created` payloads, primary key `user_id`.
 2. `dailies`: Holds active tasks for the current daily cycle. The `status` is either `PENDING` (due today) or `COMPLETED` (finished for today).
-3. `daily_history`: Archival log table for historical completions and misses.
+3. `daily_history`: Archival log table for historical completions, misses, and Safe Orbit skips.
 4. `difficulty_rewards`: Mapping table for difficulties to rewards/damage.
 5. `safe_orbit_intervals`: Account-wide half-open `[starts_at, ends_at)` Safe Orbit pause intervals owned by `users_cache(id)` (`ON DELETE CASCADE`), enforcing a 1-hour minimum duration `CHECK` and at most one open-ended interval per user via partial unique index.
 6. `outbox` and `processed_events`: Managed per cross-cutting specs.
@@ -29,7 +29,8 @@ Required sqlc queries:
 - Complete daily: atomic transition `PENDING` -> `COMPLETED`, insert into `daily_history` (`status = 'COMPLETED'`).
 - Worker queries:
   - Select expired pending dailies (`status = 'PENDING' AND due_date < now()`) with `FOR UPDATE SKIP LOCKED`.
-  - Atomically log to `daily_history` (`status = 'MISSED'`) and reset active `dailies` (`status = 'PENDING'`, snap `due_date` forward).
+  - Check whether an overdue occurrence's `due_date` falls in a Safe Orbit interval (`[starts_at, ends_at)`) via `IsUserInSafeOrbitAt`.
+  - Atomically log to `daily_history` (`status = 'SKIPPED'`, `missed_at = NULL`) and reset active `dailies` (`status = 'PENDING'`, snap `due_date` forward) with no outbox event when paused; otherwise log `status = 'MISSED'` (`missed_at = now()`), snap `due_date` forward, and stage `daily.missed`.
   - Select expired completed dailies (`status = 'COMPLETED' AND due_date < now()`) with `FOR UPDATE SKIP LOCKED`.
   - Atomically reset active `dailies` (`status = 'PENDING'`, advance `due_date = due_date + INTERVAL '1 day'`).
 
@@ -49,7 +50,7 @@ Auth: Required (Bearer token via cross-cutting middleware).
 - `DELETE /dailies/{id}` — delete active recurring daily (permitted even if COMPLETED today; preserves past `daily_history`)
 - `POST /dailies/{id}/complete` — marks COMPLETED for today, inserts into `daily_history`, publishes `daily.completed` exactly once (via outbox), and returns the completed Daily plus its `awarded_materials` typed effect. Repeating the completion returns `409 DAILY_ALREADY_COMPLETED` without awarding materials again.
 
-While the Player's Daily state is unprovisioned, `POST /dailies`, `GET /dailies`, `GET /dailies/history`, `GET /dailies/{id}`, and `POST /dailies/{id}/complete` return `503 DAILY_PLAYER_NOT_READY`.
+While the Player's Daily state is unprovisioned, `POST /dailies`, `GET /dailies`, `GET /dailies/history`, `GET /dailies/{id}`, `POST /dailies/{id}/complete`, `POST /safe-orbit`, and `POST /safe-orbit/exit` return `503 DAILY_PLAYER_NOT_READY`. (`GET /safe-orbit` always returns `200 OK` with `{ "active": false, "interval": null }` when no interval is active or provisioned.)
 
 Errors return standard cross-cutting envelope format (e.g., codes like `DAILY_NOT_FOUND`, `DAILY_ALREADY_COMPLETED`, `DAILY_PLAYER_NOT_READY`).
 
@@ -74,12 +75,12 @@ Runs in `workers/daily-cron` as a standalone worker. Responsible for rolling act
 - **Timezone Model**: Evaluates the UTC `due_date` instant against UTC `now()`, then advances recurrence by local calendar day in the persisted IANA `time_zone`. An ambiguous fall-back wall time selects its first occurrence; a nonexistent spring-forward wall time advances to the first valid local instant after it.
 - **Batch Size**: Processes in batches of 500 using `LIMIT` and `FOR UPDATE SKIP LOCKED`.
 - **Two-Phase Sweep**:
-  1. **Missed Pending Sweep**:
+  1. **Expired Pending Sweep**:
      - Finds `status = 'PENDING' AND due_date < now()`.
-     - Atomically inserts a `MISSED` record into `daily_history` (`missed_at = now()`).
-      - Snaps `due_date` forward by local calendar days until `due_date > now()`, preserving the configured-zone wall-clock deadline.
-     - Leaves `status = 'PENDING'` for the new cycle.
-     - Stages a `daily.missed` event in the `outbox` table within the same transaction.
+     - Evaluates each occurrence's `due_date` against `safe_orbit_intervals` using the half-open interval `[starts_at, ends_at)`.
+     - If paused: skips `GetDamageAmount`, inserts a `SKIPPED` record into `daily_history` (`completed_at = NULL`, `missed_at = NULL`), snaps `due_date` forward past `now()`, leaves `status = 'PENDING'`, and stages **no** `daily.missed` event.
+     - If not paused: inserts a `MISSED` record into `daily_history` (`missed_at = now()`), snaps `due_date` forward past `now()`, leaves `status = 'PENDING'`, and stages a `daily.missed` event in the `outbox` table within the same transaction.
+     - Drains the outbox after a batch only when at least one `daily.missed` event was staged.
   2. **Completed Reset Sweep**:
      - Finds `status = 'COMPLETED' AND due_date < now()`.
       - Advances the due date by one local calendar day and resets `status = 'PENDING'` for the new cycle.

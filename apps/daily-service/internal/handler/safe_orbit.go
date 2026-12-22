@@ -67,18 +67,9 @@ type activateSafeOrbitRequest struct {
 	EndsAt *string `json:"ends_at"`
 }
 
-func (h *SafeOrbitHandler) parseUserID(w http.ResponseWriter, userID string) (uuid.UUID, bool) {
-	id, err := uuid.Parse(userID)
-	if err != nil {
-		sharedhttp.WriteValidationError(w, map[string]string{"user_id": "invalid UUID"})
-		return uuid.Nil, false
-	}
-	return id, true
-}
-
 // GetSafeOrbit returns the authenticated Player's active Safe Orbit state.
 func (h *SafeOrbitHandler) GetSafeOrbit(w http.ResponseWriter, r *http.Request, userID string) {
-	userUUID, ok := h.parseUserID(w, userID)
+	userUUID, ok := parseUserID(w, userID)
 	if !ok {
 		return
 	}
@@ -94,14 +85,16 @@ func (h *SafeOrbitHandler) GetSafeOrbit(w http.ResponseWriter, r *http.Request, 
 
 // ActivateSafeOrbit starts a Safe Orbit pause interval at the current UTC instant.
 func (h *SafeOrbitHandler) ActivateSafeOrbit(w http.ResponseWriter, r *http.Request, userID string) {
-	userUUID, ok := h.parseUserID(w, userID)
+	userUUID, ok := parseUserID(w, userID)
 	if !ok {
 		return
 	}
 
 	var req activateSafeOrbitRequest
 	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 			sharedhttp.WriteValidationError(w, map[string]string{"body": "invalid JSON body"})
 			return
 		}
@@ -143,7 +136,7 @@ func (h *SafeOrbitHandler) ActivateSafeOrbit(w http.ResponseWriter, r *http.Requ
 
 // ExitSafeOrbit ends the authenticated Player's active Safe Orbit interval.
 func (h *SafeOrbitHandler) ExitSafeOrbit(w http.ResponseWriter, r *http.Request, userID string) {
-	userUUID, ok := h.parseUserID(w, userID)
+	userUUID, ok := parseUserID(w, userID)
 	if !ok {
 		return
 	}
@@ -175,9 +168,24 @@ func safeOrbitStateToResponse(state daily.SafeOrbitState) safeOrbitResponse {
 		resp.Interval = &safeOrbitIntervalResponse{
 			ID:       state.Interval.ID.String(),
 			UserID:   state.Interval.UserID.String(),
-			StartsAt: formatTime(state.Interval.StartsAt),
-			EndsAt:   formatOptionalTime(state.Interval.EndsAt),
+			StartsAt: formatTimeNano(state.Interval.StartsAt),
+			EndsAt:   formatOptionalTimeNano(state.Interval.EndsAt),
 		}
 	}
 	return resp
+}
+
+func formatTimeNano(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func formatOptionalTimeNano(t *time.Time) *string {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339Nano)
+	return &s
 }

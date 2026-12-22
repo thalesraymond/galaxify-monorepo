@@ -3,7 +3,6 @@
 package daily
 
 import (
-	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -130,6 +129,14 @@ func TestSafeOrbit_LifecycleAndConstraints_Postgres(t *testing.T) {
 	if _, err := mgr.ExitSafeOrbit(t.Context(), userID); !errors.Is(err, ErrSafeOrbitNotActive) {
 		t.Fatalf("ExitSafeOrbit after expiry error = %v, want ErrSafeOrbitNotActive", err)
 	}
+	// Re-activating after a scheduled interval naturally expired succeeds.
+	reActivated, err := mgr.ActivateSafeOrbit(t.Context(), ActivateSafeOrbitInput{UserID: userID})
+	if err != nil {
+		t.Fatalf("re-ActivateSafeOrbit after expiry: %v", err)
+	}
+	if !reActivated.Active || reActivated.Interval == nil || !reActivated.Interval.StartsAt.Equal(now) {
+		t.Fatalf("reActivated = %+v, want active starting at %v", reActivated, now)
+	}
 
 	// Deleting users_cache cascades to safe_orbit_intervals.
 	if _, err := pool.Exec(t.Context(), "DELETE FROM users_cache WHERE id = $1", userID); err != nil {
@@ -161,7 +168,7 @@ func TestSafeOrbit_ConcurrentActivateAndExit_Postgres(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			<-start
-			_, errs[idx] = mgr.ActivateSafeOrbit(context.Background(), ActivateSafeOrbitInput{UserID: userID})
+			_, errs[idx] = mgr.ActivateSafeOrbit(t.Context(), ActivateSafeOrbitInput{UserID: userID})
 		}(i)
 	}
 	close(start)
@@ -191,7 +198,7 @@ func TestSafeOrbit_ConcurrentActivateAndExit_Postgres(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			<-start
-			_, errs[idx] = mgr.ExitSafeOrbit(context.Background(), userID)
+			_, errs[idx] = mgr.ExitSafeOrbit(t.Context(), userID)
 		}(i)
 	}
 	close(start)
@@ -234,17 +241,59 @@ func TestListHistory_StatusFilter_Postgres(t *testing.T) {
 	seedHistory("COMPLETED", 0, &completedAt, nil)
 	seedHistory("MISSED", 24*time.Hour, nil, &missedAt)
 	seedHistory("SKIPPED", 48*time.Hour, nil, nil)
+	seedHistory("SKIPPED", 72*time.Hour, nil, nil)
 
 	mgr := newTestSafeOrbitManager(pool, time.Now)
-	skipped := StatusSkipped
-	page, err := mgr.ListHistory(t.Context(), userID, HistoryQuery{Status: &skipped})
+
+	// Unfiltered returns all 4 rows.
+	allPage, err := mgr.ListHistory(t.Context(), userID, HistoryQuery{})
 	if err != nil {
-		t.Fatalf("ListHistory(SKIPPED): %v", err)
+		t.Fatalf("ListHistory(all): %v", err)
 	}
-	if len(page.Items) != 1 || page.Items[0].Status != StatusSkipped {
-		t.Fatalf("SKIPPED page = %+v, want 1 SKIPPED item", page.Items)
+	if len(allPage.Items) != 4 {
+		t.Fatalf("all page len = %d, want 4", len(allPage.Items))
 	}
-	if page.Items[0].CompletedAt != nil || page.Items[0].MissedAt != nil {
-		t.Fatalf("SKIPPED timestamps = completed:%v missed:%v, want nil/nil", page.Items[0].CompletedAt, page.Items[0].MissedAt)
+
+	for _, tc := range []struct {
+		status Status
+		want   int
+	}{
+		{StatusCompleted, 1},
+		{StatusMissed, 1},
+		{StatusSkipped, 2},
+	} {
+		s := tc.status
+		page, err := mgr.ListHistory(t.Context(), userID, HistoryQuery{Status: &s})
+		if err != nil {
+			t.Fatalf("ListHistory(%s): %v", s, err)
+		}
+		if len(page.Items) != tc.want {
+			t.Fatalf("%s page len = %d, want %d", s, len(page.Items), tc.want)
+		}
+		for _, item := range page.Items {
+			if item.Status != s {
+				t.Fatalf("item status = %s, want %s", item.Status, s)
+			}
+			if s == StatusSkipped && (item.CompletedAt != nil || item.MissedAt != nil) {
+				t.Fatalf("SKIPPED timestamps = completed:%v missed:%v, want nil/nil", item.CompletedAt, item.MissedAt)
+			}
+		}
+	}
+
+	// Cursor pagination with status filter traverses SKIPPED rows with no duplicates/omissions.
+	skipped := StatusSkipped
+	first, err := mgr.ListHistory(t.Context(), userID, HistoryQuery{Status: &skipped, Limit: 1})
+	if err != nil {
+		t.Fatalf("ListHistory(SKIPPED, limit=1): %v", err)
+	}
+	if len(first.Items) != 1 || first.NextCursor == "" {
+		t.Fatalf("first SKIPPED page = %+v, want 1 item and next_cursor", first)
+	}
+	second, err := mgr.ListHistory(t.Context(), userID, HistoryQuery{Status: &skipped, Limit: 1, Cursor: first.NextCursor})
+	if err != nil {
+		t.Fatalf("ListHistory(SKIPPED, cursor): %v", err)
+	}
+	if len(second.Items) != 1 || second.NextCursor != "" || second.Items[0].ID == first.Items[0].ID {
+		t.Fatalf("second SKIPPED page = %+v, want distinct final item", second)
 	}
 }
