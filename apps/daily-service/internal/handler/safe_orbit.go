@@ -94,9 +94,17 @@ func (h *SafeOrbitHandler) ActivateSafeOrbit(w http.ResponseWriter, r *http.Requ
 	if r.Body != nil {
 		dec := json.NewDecoder(r.Body)
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		err := dec.Decode(&req)
+		if err != nil && !errors.Is(err, io.EOF) {
 			sharedhttp.WriteValidationError(w, map[string]string{"body": "invalid JSON body"})
 			return
+		}
+		if err == nil {
+			var trailing struct{}
+			if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+				sharedhttp.WriteValidationError(w, map[string]string{"body": "invalid JSON body"})
+				return
+			}
 		}
 	}
 

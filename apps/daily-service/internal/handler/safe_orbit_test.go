@@ -261,6 +261,22 @@ func TestSafeOrbitEndpoints(t *testing.T) {
 			wantFieldError: map[string]string{"body": "invalid JSON body"},
 		},
 		{
+			name:           "activate rejects trailing JSON object",
+			method:         http.MethodPost,
+			path:           "/safe-orbit",
+			body:           `{}{}`,
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"body": "invalid JSON body"},
+		},
+		{
+			name:           "activate rejects trailing garbage after valid JSON",
+			method:         http.MethodPost,
+			path:           "/safe-orbit",
+			body:           `{"ends_at":null} garbage`,
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"body": "invalid JSON body"},
+		},
+		{
 			name:           "activate rejects invalid JSON body",
 			method:         http.MethodPost,
 			path:           "/safe-orbit",
