@@ -321,3 +321,19 @@ ambient-span-isolated `OutboxDrainer.Drain` with `outbox.drain` Span Links,
 AMQP `Publisher`/`Subscriber` W3C propagation and sibling retry links,
 migrations and `sqlc` updates across all 4 services and 2 workers, Jaeger in
 `docker-compose.yml`, and [ADR-0019](../adr/0019-distributed-trace-context-propagation.md).
+
+## [2026-12-21] implement | Serialize Ship spending and add idempotent expedition funding (#335)
+
+Added `pkg/events/expedition_funding.go` (`ExpeditionFundingRequested`,
+`ExpeditionFundingConfirmed`, `ExpeditionFundingRejected` v1 contracts + event
+type/reason constants and unit tests). In `apps/ship-service`, added Goose
+migration `007_expedition_funding_ledger.sql`, `GetByUserForUpdate`,
+`DeductMaterialsIfSufficient`, balance-guarded `Repair`, and
+`funding_ledger.sql` queries regenerated with `sqlc v1.31.1`; updated
+`ship.Manager.Repair` to lock the Ship row via `GetByUserForUpdate`; implemented
+and registered `expedition.funding_requested` consumer with double-checked
+`expedition_funding_ledger` idempotency (preserving legacy `expedition.launched`
+for rollout compatibility); and added PostgreSQL concurrency, race, replay,
+rejection, conflict, and rollback integration tests in
+`apps/ship-service/internal/ship/ship_integration_test.go`. Downstream `#348`
+and `#355` remain pending.

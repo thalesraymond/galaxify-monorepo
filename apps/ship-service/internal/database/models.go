@@ -8,6 +8,16 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type ExpeditionFundingLedger struct {
+	ExpeditionID      pgtype.UUID
+	UserID            pgtype.UUID
+	MaterialsInvested int32
+	Status            string
+	HullHealth        int32
+	MaterialsBalance  int32
+	CreatedAt         pgtype.Timestamptz
+}
+
 type Outbox struct {
 	ID          int64
 	EventID     pgtype.UUID

@@ -140,6 +140,11 @@ func run(logger *slog.Logger) error {
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
 	))
+	subscriber.On(events.ExpeditionFundingRequestedEventType, consumer.NewExpeditionFundingRequestedHandler(
+		pool,
+		idempotencyStoreFactory,
+		events.WithLogger(logger),
+	))
 	subscriber.On("expedition.launched", consumer.NewExpeditionLaunchedHandler(
 		pool,
 		idempotencyStoreFactory,

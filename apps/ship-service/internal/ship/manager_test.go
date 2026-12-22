@@ -16,13 +16,18 @@ import (
 )
 
 type mockStore struct {
-	getByUser    func(context.Context, pgtype.UUID) (database.Ship, error)
-	repair       func(context.Context, database.RepairParams) (database.Ship, error)
-	insertOutbox func(context.Context, database.InsertOutboxParams) error
+	getByUser          func(context.Context, pgtype.UUID) (database.Ship, error)
+	getByUserForUpdate func(context.Context, pgtype.UUID) (database.Ship, error)
+	repair             func(context.Context, database.RepairParams) (database.Ship, error)
+	insertOutbox       func(context.Context, database.InsertOutboxParams) error
 }
 
 func (m *mockStore) GetByUser(ctx context.Context, userID pgtype.UUID) (database.Ship, error) {
 	return m.getByUser(ctx, userID)
+}
+
+func (m *mockStore) GetByUserForUpdate(ctx context.Context, userID pgtype.UUID) (database.Ship, error) {
+	return m.getByUserForUpdate(ctx, userID)
 }
 
 func (m *mockStore) Repair(ctx context.Context, params database.RepairParams) (database.Ship, error) {
@@ -85,6 +90,7 @@ func TestManagerRepair(t *testing.T) {
 		{name: "does not repair a full hull", current: testShip(userID, 100, 2), wantErr: ErrHullFull},
 		{name: "does not repair without materials", current: testShip(userID, 80, 0), wantErr: ErrInsufficientMaterials},
 		{name: "wraps store errors", getErr: errors.New("database unavailable")},
+		{name: "maps conditional repair miss to insufficient materials", current: testShip(userID, 80, 2), repairErr: pgx.ErrNoRows, roll: func() int { return 0 }, wantErr: ErrInsufficientMaterials},
 		{name: "wraps repair errors", current: testShip(userID, 80, 2), repairErr: errors.New("update failed"), roll: func() int { return 0 }},
 		{name: "wraps outbox errors", current: testShip(userID, 80, 2), outboxErr: errors.New("outbox insert failed"), roll: func() int { return 0 }},
 	}
@@ -94,7 +100,11 @@ func TestManagerRepair(t *testing.T) {
 			var gotParams database.RepairParams
 			var outbox *database.InsertOutboxParams
 			store := &mockStore{
-				getByUser: func(_ context.Context, gotUserID pgtype.UUID) (database.Ship, error) {
+				getByUser: func(_ context.Context, _ pgtype.UUID) (database.Ship, error) {
+					t.Fatal("Repair must lock the ship row via GetByUserForUpdate, not GetByUser")
+					return database.Ship{}, nil
+				},
+				getByUserForUpdate: func(_ context.Context, gotUserID pgtype.UUID) (database.Ship, error) {
 					if gotUserID.Bytes != userID {
 						t.Errorf("get user_id = %s, want %s", gotUserID.Bytes, userID)
 					}
