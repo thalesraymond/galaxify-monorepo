@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/thalesraymond/galaxify-monorepo/compare/daily-service-v1.1.0...daily-service-v1.2.0) (2026-12-24)
+
+
+### Features
+
+* **daily:** suspend missed-Daily penalties during Safe Orbit ([#341](https://github.com/thalesraymond/galaxify-monorepo/issues/341)) ([#399](https://github.com/thalesraymond/galaxify-monorepo/issues/399)) ([24d0fe0](https://github.com/thalesraymond/galaxify-monorepo/commit/24d0fe03fc727b9d8cfbbfbdeb6f3fd35c5b29e0))
+
 ## [1.1.0](https://github.com/thalesraymond/galaxify-monorepo/compare/daily-service-v1.0.1...daily-service-v1.1.0) (2026-12-18)
 
 
