@@ -26,3 +26,7 @@ WHERE user_id = $1;
 -- name: ListAllShipCache :many
 SELECT * FROM user_ship_state_cache
 ORDER BY user_id;
+
+-- name: DeleteShipCache :exec
+DELETE FROM user_ship_state_cache
+WHERE user_id = $1;

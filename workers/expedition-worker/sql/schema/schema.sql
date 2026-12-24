@@ -47,3 +47,86 @@ CREATE TABLE outbox (
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     published_at TIMESTAMPTZ
 );
+
+-- Mirrors apps/expedition-service/sql/schema/008_fleet_domain.sql so sqlc
+-- stays aligned with the service schema.
+CREATE TABLE fleets (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name          TEXT NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 64),
+    owner_user_id UUID NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'ACTIVE'
+                  CHECK (status IN ('ACTIVE', 'DISBANDED')),
+    max_members   INTEGER NOT NULL DEFAULT 5 CHECK (max_members BETWEEN 1 AND 5),
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    disbanded_at  TIMESTAMPTZ,
+    CHECK ((status = 'ACTIVE' AND disbanded_at IS NULL) OR (status = 'DISBANDED' AND disbanded_at IS NOT NULL))
+);
+
+CREATE TABLE fleet_members (
+    fleet_id  UUID NOT NULL REFERENCES fleets(id) ON DELETE CASCADE,
+    user_id   UUID NOT NULL UNIQUE,
+    role      TEXT NOT NULL CHECK (role IN ('OWNER', 'MEMBER')),
+    joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (fleet_id, user_id)
+);
+
+CREATE UNIQUE INDEX fleet_members_one_owner_idx ON fleet_members (fleet_id)
+    WHERE role = 'OWNER';
+CREATE INDEX fleet_members_tenure_idx ON fleet_members (fleet_id, joined_at ASC, user_id ASC);
+
+CREATE TABLE fleet_invitations (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    fleet_id    UUID NOT NULL REFERENCES fleets(id) ON DELETE CASCADE,
+    invite_code TEXT NOT NULL UNIQUE,
+    created_by  UUID NOT NULL,
+    expires_at  TIMESTAMPTZ NOT NULL,
+    used_at     TIMESTAMPTZ,
+    used_by     UUID,
+    revoked_at  TIMESTAMPTZ,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK ((used_at IS NULL) = (used_by IS NULL))
+);
+
+CREATE INDEX fleet_invitations_fleet_open_idx ON fleet_invitations (fleet_id, created_at DESC)
+    WHERE used_at IS NULL AND revoked_at IS NULL;
+
+CREATE TABLE fleet_goals (
+    id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    fleet_id         UUID NOT NULL REFERENCES fleets(id) ON DELETE CASCADE,
+    target_progress  INTEGER NOT NULL DEFAULT 15 CHECK (target_progress > 0),
+    current_progress INTEGER NOT NULL DEFAULT 0 CHECK (current_progress >= 0),
+    reward_materials INTEGER NOT NULL DEFAULT 25 CHECK (reward_materials >= 0),
+    status           TEXT NOT NULL DEFAULT 'ACTIVE'
+                     CHECK (status IN ('ACTIVE', 'COMPLETED', 'FAILED')),
+    starts_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ends_at          TIMESTAMPTZ NOT NULL,
+    resolved_at      TIMESTAMPTZ,
+    CHECK (ends_at > starts_at),
+    CHECK ((status = 'ACTIVE' AND resolved_at IS NULL) OR (status IN ('COMPLETED', 'FAILED') AND resolved_at IS NOT NULL))
+);
+
+CREATE UNIQUE INDEX fleet_goals_active_idx ON fleet_goals (fleet_id)
+    WHERE status = 'ACTIVE';
+CREATE INDEX fleet_goals_expiry_idx ON fleet_goals (status, ends_at)
+    WHERE status = 'ACTIVE';
+
+CREATE TABLE fleet_goal_contributions (
+    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    fleet_goal_id  UUID NOT NULL REFERENCES fleet_goals(id) ON DELETE CASCADE,
+    user_id        UUID NOT NULL,
+    event_id       UUID NOT NULL,
+    contributed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (fleet_goal_id, event_id)
+);
+
+CREATE INDEX fleet_goal_contributions_goal_user_idx
+    ON fleet_goal_contributions (fleet_goal_id, user_id);
+
+CREATE TABLE fleet_goal_rewards (
+    reward_id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    fleet_goal_id     UUID NOT NULL REFERENCES fleet_goals(id) ON DELETE CASCADE,
+    user_id           UUID NOT NULL,
+    materials_reward  INTEGER NOT NULL CHECK (materials_reward >= 0),
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (fleet_goal_id, user_id)
+);

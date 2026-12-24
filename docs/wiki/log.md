@@ -349,3 +349,26 @@ filtering (`DailyHistoryStatus` in `docs/openapi/daily-service.yaml`), and
 occurrence-time `[starts_at, ends_at)` evaluation in `workers/daily-cron`
 (skipping `GetDamageAmount` and `daily.missed` outbox staging when paused).
 Read-time streaks/consistency (`#350`) and frontend UI (`#351`) remain pending.
+
+## [2026-12-21] implement | Fleet membership and contribution accounting (#346)
+
+Implemented the #346 slice of [ADR-0024](../adr/0024-cooperative-fleet-goals-and-membership.md)
+in `apps/expedition-service` and `workers/expedition-worker`:
+`008_fleet_domain.sql` (all 6 Fleet tables, mirrored in
+`workers/expedition-worker/sql/schema/schema.sql`), `sql/queries/fleet.sql` and
+`DeleteShipCache` with regenerated `sqlc` code, `internal/fleet` (name
+validation, atomic initial 7-day `ACTIVE` goal, `1..5` capacity enforced under
+`FOR UPDATE`, single-use 7-day invite codes never burned on failed redemption,
+uniform `ErrInvitationInvalid`, longest-tenure owner transfer with
+`joined_at ASC, user_id ASC` tie-break and lock-re-read race safety, last-member
+disband transitioning `ACTIVE` goal to `FAILED` and revoking open invites,
+`KickMember` authorization, `StartGoal`), and idempotent `user.deleted` and
+`daily.completed` consumers wired in `apps/expedition-service/main.go` with
+fail-closed ADR-0018 retry classification (consumers return plain wrapped
+errors and rely on `pkg/events.IsRetryable` so only transient SQLSTATEs,
+`context.DeadlineExceeded`, `net.Error`, and explicit
+`fleet.ErrConcurrentMembershipChange` retry while invalid payloads, unmarked
+errors, and non-transient SQLSTATEs fail closed to DLX). Goal completion, reward
+staging, `fleet.goal_resolved`/`fleet.reward_granted` events, and expiry sweep
+remain deferred to #354; HTTP handlers, OpenAPI, and frontend UI remain
+deferred to #357.

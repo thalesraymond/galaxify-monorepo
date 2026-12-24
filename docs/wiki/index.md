@@ -35,7 +35,13 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
   completion-time `daily.completed` attribution, private non-extending Safe
   Orbit interaction, non-punitive 7-day goal failure, and `ship-service`
   `fleet_reward_ledger` + `deleted_users` idempotency; approved contract, not
-  implemented.
+  implemented *(superseded for #346 scope on 2026-12-21)*. On 2026-12-21, #346
+  implemented the `008_fleet_domain.sql` schema (mirrored in
+  `workers/expedition-worker`), `internal/fleet`
+  lifecycle/membership/invitation/goal-start module, and idempotent
+  `user.deleted` and `daily.completed` consumers in `apps/expedition-service`
+  (goal completion/rewards/events/expiry remain in #354; HTTP/OpenAPI/UI remain
+  in #357).
 - [Expedition funding state machine (ADR-0017)](../adr/0017-expedition-funding-state-machine.md) —
   On 2026-12-17, #323 approved the authoritative single-step Expedition funding
   protocol (`FUNDING_PENDING` → `IN_FLIGHT | FUNDING_REJECTED`), `expedition_id`
