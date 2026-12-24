@@ -15,10 +15,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/account"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/ratelimit"
 	usersession "github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/session"
@@ -28,17 +27,51 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
 )
 
+type mockAccountManager struct {
+	register       func(ctx context.Context, input account.RegisterInput) (account.Account, error)
+	get            func(ctx context.Context, userID uuid.UUID) (account.Account, error)
+	updateUsername func(ctx context.Context, userID uuid.UUID, username string) (account.Account, error)
+	delete         func(ctx context.Context, userID uuid.UUID, password string) error
+}
+
+func (m *mockAccountManager) Register(ctx context.Context, input account.RegisterInput) (account.Account, error) {
+	if m.register != nil {
+		return m.register(ctx, input)
+	}
+	return account.Account{}, errors.New("unexpected Register call")
+}
+
+func (m *mockAccountManager) Get(ctx context.Context, userID uuid.UUID) (account.Account, error) {
+	if m.get != nil {
+		return m.get(ctx, userID)
+	}
+	return account.Account{}, errors.New("unexpected Get call")
+}
+
+func (m *mockAccountManager) UpdateUsername(ctx context.Context, userID uuid.UUID, username string) (account.Account, error) {
+	if m.updateUsername != nil {
+		return m.updateUsername(ctx, userID, username)
+	}
+	return account.Account{}, errors.New("unexpected UpdateUsername call")
+}
+
+func (m *mockAccountManager) Delete(ctx context.Context, userID uuid.UUID, password string) error {
+	if m.delete != nil {
+		return m.delete(ctx, userID, password)
+	}
+	return errors.New("unexpected Delete call")
+}
+
 // userConformanceHarness wires the real user-service route table against
-// in-memory stores so kin-openapi can validate the wire shapes end to end.
+// in-memory domain fakes so kin-openapi can validate the wire shapes end to end.
 type userConformanceHarness struct {
 	mux    *http.ServeMux
 	router http.Handler
 	priv   ed25519.PrivateKey
 	kid    string
 
-	registration   *mockRegistrationStore
+	accounts       *mockAccountManager
 	sessionManager *mockSessionManager
-	me             *mockMeStore
 	refreshToken   *mockRefreshTokenStore
 	verification   *mockVerificationService
 }
@@ -65,23 +98,38 @@ func newUserConformance(t *testing.T) *userConformanceHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	createdAt := pgtype.Timestamptz{Time: time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC), Valid: true}
+	createdAt := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	userID := uuid.New()
 	pgID := pgtype.UUID{Bytes: userID, Valid: true}
 	user := database.User{
 		ID: pgID, Email: "user@example.com", Username: "spacecadet",
-		PasswordHash: passwordHash, CreatedAt: createdAt, UpdatedAt: createdAt,
+		PasswordHash: passwordHash,
+		CreatedAt:    pgtype.Timestamptz{Time: createdAt, Valid: true},
+		UpdatedAt:    pgtype.Timestamptz{Time: createdAt, Valid: true},
 	}
-	registration := &mockRegistrationStore{
-		insertUser: func(_ context.Context, arg database.InsertUserParams) (database.User, error) {
-			u := user
-			u.ID = arg.ID
-			u.Email = arg.Email
-			u.Username = arg.Username
-			u.PasswordHash = arg.PasswordHash
-			return u, nil
+	acc := account.Account{
+		ID: userID, Email: "user@example.com", Username: "spacecadet",
+		CreatedAt: createdAt, UpdatedAt: createdAt,
+	}
+	accounts := &mockAccountManager{
+		register: func(_ context.Context, input account.RegisterInput) (account.Account, error) {
+			a := acc
+			a.Email = input.Email
+			a.Username = input.Username
+			return a, nil
 		},
-		insertOutbox: func(context.Context, database.InsertOutboxParams) error { return nil },
+		get: func(context.Context, uuid.UUID) (account.Account, error) { return acc, nil },
+		updateUsername: func(_ context.Context, _ uuid.UUID, username string) (account.Account, error) {
+			a := acc
+			a.Username = username
+			return a, nil
+		},
+		delete: func(_ context.Context, _ uuid.UUID, password string) error {
+			if password != "secret123" {
+				return account.ErrInvalidCredentials
+			}
+			return nil
+		},
 	}
 	sessionManager := &mockSessionManager{
 		login: func(context.Context, string, string) (usersession.LoginResult, error) {
@@ -93,16 +141,6 @@ func newUserConformance(t *testing.T) *userConformanceHarness {
 		logout:         func(context.Context, string) error { return nil },
 		changePassword: func(context.Context, pgtype.UUID, string, string) error { return nil },
 	}
-	me := &mockMeStore{
-		getUserByID: func(context.Context, pgtype.UUID) (database.User, error) { return user, nil },
-		updateUserUsername: func(_ context.Context, arg database.UpdateUserUsernameParams) (database.User, error) {
-			u := user
-			u.Username = arg.Username
-			return u, nil
-		},
-		deleteUserByID: func(context.Context, pgtype.UUID) error { return nil },
-		insertOutbox:   func(context.Context, database.InsertOutboxParams) error { return nil },
-	}
 	refreshToken := &mockRefreshTokenStore{
 		insertRefreshToken: func(context.Context, database.InsertRefreshTokenParams) (database.RefreshToken, error) {
 			return database.RefreshToken{}, nil
@@ -112,19 +150,18 @@ func newUserConformance(t *testing.T) *userConformanceHarness {
 
 	tokenIssuer := NewTokenIssuer(StaticSigningKey(priv, kid), refreshToken)
 	authHandshake := sharedhttp.NewAuthHandshake(auth.NewStaticJWKSCache(kid, pub))
-	starter := &fakeTxStarter{}
 
 	mux := http.NewServeMux()
 	NewUserHealthHandler("user-service").RegisterHealthRoutes(mux)
-	NewRegistrationHandler(starter, func(pgx.Tx) RegistrationStore { return registration }, tokenIssuer, logger).RegisterRoutes(mux)
+	NewRegistrationHandler(accounts, tokenIssuer, logger).RegisterRoutes(mux)
 	NewSessionHandler(sessionManager, tokenIssuer, logger).RegisterRoutes(mux)
 	NewJWKSHandler(StaticJWKS(priv, kid), logger).RegisterRoutes(mux)
-	NewMeHandler(me, starter, func(pgx.Tx) MeStore { return me }, sessionManager, authHandshake, logger).RegisterMeRoutes(mux)
+	NewMeHandler(accounts, sessionManager, authHandshake, logger).RegisterMeRoutes(mux)
 	NewVerificationHandler(verificationSvc, authHandshake, ratelimit.NewIPLimiter(10, 10, 100), logger).RegisterRoutes(mux)
 
 	return &userConformanceHarness{
 		mux: mux, router: sharedhttp.RequestIDMiddleware(mux), priv: priv, kid: kid,
-		registration: registration, sessionManager: sessionManager, me: me, refreshToken: refreshToken, verification: verificationSvc,
+		accounts: accounts, sessionManager: sessionManager, refreshToken: refreshToken, verification: verificationSvc,
 	}
 }
 
@@ -173,8 +210,8 @@ func TestOpenAPIConformance(t *testing.T) {
 			name: "signup email taken", method: http.MethodPost, target: "/users",
 			body: `{"email":"user@example.com","username":"spacecadet","password":"secret123"}`,
 			configure: func(h *userConformanceHarness) {
-				h.registration.insertUser = func(context.Context, database.InsertUserParams) (database.User, error) {
-					return database.User{}, &pgconn.PgError{Code: "23505", ConstraintName: "users_email_key"}
+				h.accounts.register = func(context.Context, account.RegisterInput) (account.Account, error) {
+					return account.Account{}, account.ErrEmailTaken
 				}
 			},
 			wantStatus: http.StatusConflict,
@@ -188,8 +225,8 @@ func TestOpenAPIConformance(t *testing.T) {
 			name: "signup internal error", method: http.MethodPost, target: "/users",
 			body: `{"email":"user@example.com","username":"spacecadet","password":"secret123"}`,
 			configure: func(h *userConformanceHarness) {
-				h.registration.insertUser = func(context.Context, database.InsertUserParams) (database.User, error) {
-					return database.User{}, errors.New("db down")
+				h.accounts.register = func(context.Context, account.RegisterInput) (account.Account, error) {
+					return account.Account{}, errors.New("db down")
 				}
 			},
 			wantStatus: http.StatusInternalServerError,
@@ -264,8 +301,8 @@ func TestOpenAPIConformance(t *testing.T) {
 		{
 			name: "get me internal error", method: http.MethodGet, target: "/users/me",
 			configure: func(h *userConformanceHarness) {
-				h.me.getUserByID = func(context.Context, pgtype.UUID) (database.User, error) {
-					return database.User{}, errors.New("db down")
+				h.accounts.get = func(context.Context, uuid.UUID) (account.Account, error) {
+					return account.Account{}, errors.New("db down")
 				}
 			},
 			wantStatus: http.StatusInternalServerError,
@@ -279,8 +316,8 @@ func TestOpenAPIConformance(t *testing.T) {
 			name: "update me username taken", method: http.MethodPatch, target: "/users/me",
 			body: `{"username":"taken_name"}`,
 			configure: func(h *userConformanceHarness) {
-				h.me.updateUserUsername = func(context.Context, database.UpdateUserUsernameParams) (database.User, error) {
-					return database.User{}, &pgconn.PgError{Code: "23505", ConstraintName: "users_username_lower_idx"}
+				h.accounts.updateUsername = func(context.Context, uuid.UUID, string) (account.Account, error) {
+					return account.Account{}, account.ErrUsernameTaken
 				}
 			},
 			wantStatus: http.StatusConflict,
@@ -310,7 +347,7 @@ func TestOpenAPIConformance(t *testing.T) {
 			name: "delete me internal error", method: http.MethodDelete, target: "/users/me",
 			body: `{"password":"secret123"}`,
 			configure: func(h *userConformanceHarness) {
-				h.me.deleteUserByID = func(context.Context, pgtype.UUID) error { return errors.New("db down") }
+				h.accounts.delete = func(context.Context, uuid.UUID, string) error { return errors.New("db down") }
 			},
 			wantStatus: http.StatusInternalServerError,
 		},

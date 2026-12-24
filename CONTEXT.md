@@ -15,6 +15,7 @@ live GitHub issue backlog.
 ## Glossary
 
 - **Player**: A person with a Galaxify account who completes Dailies, maintains a Ship, and launches Expeditions.
+- **Player Account**: The domain identity and lifecycle aggregate (`apps/user-service/internal/account`) owning **Player** registration, lookup, username updates, and password-verified deletion, along with Argon2id credential hashing/verification, PostgreSQL unique-constraint error translation, and transactional `user.created`/`user.deleted` outbox staging. Distinct from authentication sessions (`internal/session`) and email verification (`internal/verification`).
 - **Daily**: A recurring task a Player schedules and either completes or misses; its outcome changes the Player's Ship resources or hull condition.
 - **Current Dailies**: A Player's active recurring **Dailies** for a selected date, including pending and completed occurrences. Daily History records past outcomes, even after a recurrence is deleted.
 - **Ship**: The Player's persistent game asset, defined by its hull condition and material inventory.

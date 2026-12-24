@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/account"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/handler"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/keys"
@@ -157,12 +158,9 @@ func run(logger *slog.Logger) error {
 	signupLimiter := ratelimit.NewIPLimiter(10, 10, 10_000)
 	confirmLimiter := ratelimit.NewIPLimiter(10, 10, 10_000)
 
-	registrationHandler := handler.NewRegistrationHandler(
-		pool,
-		func(tx pgx.Tx) handler.RegistrationStore { return database.New(tx) },
-		tokenIssuer,
-		logger,
-	)
+	accountManager := account.NewManager(db, pool, func(tx pgx.Tx) account.Store { return database.New(tx) })
+
+	registrationHandler := handler.NewRegistrationHandler(accountManager, tokenIssuer, logger)
 	registrationHandler.SetVerifier(verificationSvc)
 	registrationHandler.SetRateLimiter(signupLimiter)
 	registrationHandler.RegisterRoutes(mux)
@@ -176,14 +174,7 @@ func run(logger *slog.Logger) error {
 
 	authHandshake := sharedhttp.NewAuthHandshake(keyring)
 
-	meHandler := handler.NewMeHandler(
-		db,
-		pool,
-		func(tx pgx.Tx) handler.MeStore { return database.New(tx) },
-		sessionManager,
-		authHandshake,
-		logger,
-	)
+	meHandler := handler.NewMeHandler(accountManager, sessionManager, authHandshake, logger)
 	meHandler.RegisterMeRoutes(mux)
 
 	verificationHandler := handler.NewVerificationHandler(verificationSvc, authHandshake, confirmLimiter, logger)

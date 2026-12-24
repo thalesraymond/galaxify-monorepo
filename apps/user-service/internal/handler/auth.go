@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/account"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
 )
@@ -14,6 +15,23 @@ type userResponse struct {
 	EmailVerifiedAt *string `json:"email_verified_at"`
 	CreatedAt       string  `json:"created_at"`
 	UpdatedAt       string  `json:"updated_at"`
+}
+
+func accountToResponse(acc account.Account) userResponse {
+	var verifiedAt *string
+	if acc.EmailVerifiedAt != nil {
+		ts := formatTimestamp(*acc.EmailVerifiedAt)
+		verifiedAt = &ts
+	}
+	return userResponse{
+		ID:              acc.ID.String(),
+		Email:           acc.Email,
+		Username:        acc.Username,
+		EmailVerified:   acc.EmailVerified,
+		EmailVerifiedAt: verifiedAt,
+		CreatedAt:       formatTimestamp(acc.CreatedAt),
+		UpdatedAt:       formatTimestamp(acc.UpdatedAt),
+	}
 }
 
 func userToResponse(user database.User) userResponse {

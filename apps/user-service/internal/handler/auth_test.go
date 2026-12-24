@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,39 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
 )
-
-// fakeTx records commit/rollback so handler tests can assert transaction use.
-type fakeTx struct {
-	pgx.Tx
-	committed  bool
-	rolledBack bool
-}
-
-func (f *fakeTx) Commit(context.Context) error {
-	f.committed = true
-	return nil
-}
-
-func (f *fakeTx) Rollback(context.Context) error {
-	f.rolledBack = true
-	return nil
-}
-
-// fakeTxStarter hands out a single fakeTx so tests can inspect it.
-type fakeTxStarter struct {
-	tx *fakeTx
-}
-
-func (f *fakeTxStarter) Begin(context.Context) (pgx.Tx, error) {
-	if f.tx == nil {
-		f.tx = &fakeTx{}
-	}
-	return f.tx, nil
-}
 
 func newTestRequest(t *testing.T, method, target, body string) *http.Request {
 	t.Helper()

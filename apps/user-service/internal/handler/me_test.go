@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"crypto"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -14,67 +13,54 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/account"
 	usersession "github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/session"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
-	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
 )
 
-type mockMeStore struct {
-	getUserByID        func(ctx context.Context, id pgtype.UUID) (database.User, error)
-	updateUserUsername func(ctx context.Context, arg database.UpdateUserUsernameParams) (database.User, error)
-	deleteUserByID     func(ctx context.Context, id pgtype.UUID) error
-	insertOutbox       func(ctx context.Context, arg database.InsertOutboxParams) error
+type mockAccountService struct {
+	get            func(ctx context.Context, userID uuid.UUID) (account.Account, error)
+	updateUsername func(ctx context.Context, userID uuid.UUID, username string) (account.Account, error)
+	delete         func(ctx context.Context, userID uuid.UUID, password string) error
 }
 
-func (m *mockMeStore) GetUserByID(ctx context.Context, id pgtype.UUID) (database.User, error) {
-	if m.getUserByID != nil {
-		return m.getUserByID(ctx, id)
+func (m *mockAccountService) Get(ctx context.Context, userID uuid.UUID) (account.Account, error) {
+	if m.get != nil {
+		return m.get(ctx, userID)
 	}
-	return database.User{}, errors.New("unexpected GetUserByID call")
+	return account.Account{}, errors.New("unexpected Get call")
 }
 
-func (m *mockMeStore) UpdateUserUsername(ctx context.Context, arg database.UpdateUserUsernameParams) (database.User, error) {
-	if m.updateUserUsername != nil {
-		return m.updateUserUsername(ctx, arg)
+func (m *mockAccountService) UpdateUsername(ctx context.Context, userID uuid.UUID, username string) (account.Account, error) {
+	if m.updateUsername != nil {
+		return m.updateUsername(ctx, userID, username)
 	}
-	return database.User{}, errors.New("unexpected UpdateUserUsername call")
+	return account.Account{}, errors.New("unexpected UpdateUsername call")
 }
 
-func (m *mockMeStore) DeleteUserByID(ctx context.Context, id pgtype.UUID) error {
-	if m.deleteUserByID != nil {
-		return m.deleteUserByID(ctx, id)
+func (m *mockAccountService) Delete(ctx context.Context, userID uuid.UUID, password string) error {
+	if m.delete != nil {
+		return m.delete(ctx, userID, password)
 	}
-	return errors.New("unexpected DeleteUserByID call")
+	return errors.New("unexpected Delete call")
 }
 
-func (m *mockMeStore) InsertOutbox(ctx context.Context, arg database.InsertOutboxParams) error {
-	if m.insertOutbox != nil {
-		return m.insertOutbox(ctx, arg)
-	}
-	return errors.New("unexpected InsertOutbox call")
-}
-
-func newTestMeHandler(t *testing.T, store MeStore) (*MeHandler, *fakeTxStarter) {
+func newTestMeHandler(t *testing.T, accounts AccountService) *MeHandler {
 	t.Helper()
-	return newTestMeHandlerWithPasswordChanger(t, store, &mockSessionManager{})
+	return newTestMeHandlerWithPasswordChanger(t, accounts, &mockSessionManager{})
 }
 
-func newTestMeHandlerWithPasswordChanger(t *testing.T, store MeStore, passwordChanger PasswordChanger) (*MeHandler, *fakeTxStarter) {
+func newTestMeHandlerWithPasswordChanger(t *testing.T, accounts AccountService, passwordChanger PasswordChanger) *MeHandler {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	// Use a static AuthHandshake with a no-op cache for unit tests —
 	// auth middleware is tested separately in pkg/sharedhttp.
 	cache := &noopJWKSCache{}
 	authHandshake := sharedhttp.NewAuthHandshake(cache)
-	starter := &fakeTxStarter{}
-	handler := NewMeHandler(store, starter, func(pgx.Tx) MeStore { return store }, passwordChanger, authHandshake, logger)
-	return handler, starter
+	return NewMeHandler(accounts, passwordChanger, authHandshake, logger)
 }
 
 // noopJWKSCache is a JWKSCache that always returns "not found".
@@ -87,14 +73,13 @@ func (c *noopJWKSCache) GetKey(ctx context.Context, kid string) (crypto.PublicKe
 
 func TestGetMe(t *testing.T) {
 	userID := uuid.New()
-	pgID := pgtype.UUID{Bytes: userID, Valid: true}
-	createdAt := pgtype.Timestamptz{Time: time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC), Valid: true}
-	updatedAt := pgtype.Timestamptz{Time: time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC), Valid: true}
+	createdAt := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	updatedAt := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 
 	tests := []struct {
 		name           string
 		userID         string
-		setupStore     func(m *mockMeStore)
+		setupAccounts  func(m *mockAccountService)
 		wantStatus     int
 		wantErrorCode  string
 		assertResponse func(t *testing.T, resp meResponse)
@@ -102,13 +87,13 @@ func TestGetMe(t *testing.T) {
 		{
 			name:   "returns user identity",
 			userID: userID.String(),
-			setupStore: func(m *mockMeStore) {
-				m.getUserByID = func(ctx context.Context, id pgtype.UUID) (database.User, error) {
-					if id != pgID {
-						t.Errorf("user_id = %v, want %v", id, pgID)
+			setupAccounts: func(m *mockAccountService) {
+				m.get = func(_ context.Context, id uuid.UUID) (account.Account, error) {
+					if id != userID {
+						t.Errorf("user_id = %v, want %v", id, userID)
 					}
-					return database.User{
-						ID:        pgID,
+					return account.Account{
+						ID:        userID,
 						Email:     "user@example.com",
 						Username:  "spacecadet",
 						CreatedAt: createdAt,
@@ -138,20 +123,20 @@ func TestGetMe(t *testing.T) {
 		{
 			name:   "user not found",
 			userID: userID.String(),
-			setupStore: func(m *mockMeStore) {
-				m.getUserByID = func(ctx context.Context, id pgtype.UUID) (database.User, error) {
-					return database.User{}, pgx.ErrNoRows
+			setupAccounts: func(m *mockAccountService) {
+				m.get = func(context.Context, uuid.UUID) (account.Account, error) {
+					return account.Account{}, account.ErrNotFound
 				}
 			},
 			wantStatus:    http.StatusUnauthorized,
 			wantErrorCode: "AUTH_INVALID_TOKEN",
 		},
 		{
-			name:   "store error",
+			name:   "account error",
 			userID: userID.String(),
-			setupStore: func(m *mockMeStore) {
-				m.getUserByID = func(ctx context.Context, id pgtype.UUID) (database.User, error) {
-					return database.User{}, errors.New("database down")
+			setupAccounts: func(m *mockAccountService) {
+				m.get = func(context.Context, uuid.UUID) (account.Account, error) {
+					return account.Account{}, errors.New("database down")
 				}
 			},
 			wantStatus:    http.StatusInternalServerError,
@@ -161,12 +146,12 @@ func TestGetMe(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := &mockMeStore{}
-			if tt.setupStore != nil {
-				tt.setupStore(store)
+			accounts := &mockAccountService{}
+			if tt.setupAccounts != nil {
+				tt.setupAccounts(accounts)
 			}
 
-			handler, _ := newTestMeHandler(t, store)
+			handler := newTestMeHandler(t, accounts)
 			rec := httptest.NewRecorder()
 			req := newTestRequest(t, http.MethodGet, "/users/me", "")
 
@@ -190,15 +175,14 @@ func TestGetMe(t *testing.T) {
 
 func TestUpdateMe(t *testing.T) {
 	userID := uuid.New()
-	pgID := pgtype.UUID{Bytes: userID, Valid: true}
-	createdAt := pgtype.Timestamptz{Time: time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC), Valid: true}
-	updatedAt := pgtype.Timestamptz{Time: time.Date(2026, 9, 2, 12, 0, 0, 0, time.UTC), Valid: true}
+	createdAt := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	updatedAt := time.Date(2026, 9, 2, 12, 0, 0, 0, time.UTC)
 
 	tests := []struct {
 		name           string
 		userID         string
 		body           string
-		setupStore     func(m *mockMeStore)
+		setupAccounts  func(m *mockAccountService)
 		wantStatus     int
 		wantFieldError map[string]string
 		wantErrorCode  string
@@ -208,16 +192,16 @@ func TestUpdateMe(t *testing.T) {
 			name:   "updates username",
 			userID: userID.String(),
 			body:   `{"username":"new_name"}`,
-			setupStore: func(m *mockMeStore) {
-				m.updateUserUsername = func(ctx context.Context, arg database.UpdateUserUsernameParams) (database.User, error) {
-					if arg.Username != "new_name" {
-						t.Errorf("username = %q, want new_name", arg.Username)
+			setupAccounts: func(m *mockAccountService) {
+				m.updateUsername = func(_ context.Context, id uuid.UUID, username string) (account.Account, error) {
+					if username != "new_name" {
+						t.Errorf("username = %q, want new_name", username)
 					}
-					if arg.ID != pgID {
-						t.Errorf("user_id = %v, want %v", arg.ID, pgID)
+					if id != userID {
+						t.Errorf("user_id = %v, want %v", id, userID)
 					}
-					return database.User{
-						ID:        pgID,
+					return account.Account{
+						ID:        userID,
 						Email:     "user@example.com",
 						Username:  "new_name",
 						CreatedAt: createdAt,
@@ -261,24 +245,36 @@ func TestUpdateMe(t *testing.T) {
 			wantFieldError: map[string]string{"username": "username must be 3-30 characters and contain only letters, numbers, underscores, and hyphens"},
 		},
 		{
+			name:   "user not found",
+			userID: userID.String(),
+			body:   `{"username":"new_name"}`,
+			setupAccounts: func(m *mockAccountService) {
+				m.updateUsername = func(context.Context, uuid.UUID, string) (account.Account, error) {
+					return account.Account{}, account.ErrNotFound
+				}
+			},
+			wantStatus:    http.StatusUnauthorized,
+			wantErrorCode: "AUTH_INVALID_TOKEN",
+		},
+		{
 			name:   "username already taken",
 			userID: userID.String(),
 			body:   `{"username":"taken_name"}`,
-			setupStore: func(m *mockMeStore) {
-				m.updateUserUsername = func(ctx context.Context, arg database.UpdateUserUsernameParams) (database.User, error) {
-					return database.User{}, &pgconn.PgError{Code: "23505", ConstraintName: "users_username_lower_idx"}
+			setupAccounts: func(m *mockAccountService) {
+				m.updateUsername = func(context.Context, uuid.UUID, string) (account.Account, error) {
+					return account.Account{}, account.ErrUsernameTaken
 				}
 			},
 			wantStatus:    http.StatusConflict,
 			wantErrorCode: "USER_USERNAME_TAKEN",
 		},
 		{
-			name:   "store error",
+			name:   "account error",
 			userID: userID.String(),
 			body:   `{"username":"new_name"}`,
-			setupStore: func(m *mockMeStore) {
-				m.updateUserUsername = func(ctx context.Context, arg database.UpdateUserUsernameParams) (database.User, error) {
-					return database.User{}, errors.New("database down")
+			setupAccounts: func(m *mockAccountService) {
+				m.updateUsername = func(context.Context, uuid.UUID, string) (account.Account, error) {
+					return account.Account{}, errors.New("database down")
 				}
 			},
 			wantStatus:    http.StatusInternalServerError,
@@ -288,12 +284,12 @@ func TestUpdateMe(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := &mockMeStore{}
-			if tt.setupStore != nil {
-				tt.setupStore(store)
+			accounts := &mockAccountService{}
+			if tt.setupAccounts != nil {
+				tt.setupAccounts(accounts)
 			}
 
-			handler, _ := newTestMeHandler(t, store)
+			handler := newTestMeHandler(t, accounts)
 			rec := httptest.NewRecorder()
 			req := newTestRequest(t, http.MethodPatch, "/users/me", tt.body)
 
@@ -324,59 +320,32 @@ func TestUpdateMe(t *testing.T) {
 
 func TestDeleteMe(t *testing.T) {
 	userID := uuid.New()
-	pgID := pgtype.UUID{Bytes: userID, Valid: true}
-	passwordHash, _ := auth.HashPassword("secret123")
 
 	tests := []struct {
 		name           string
 		userID         string
 		body           string
-		setupStore     func(m *mockMeStore)
-		setupOutbox    func(m *mockMeStore)
+		setupAccounts  func(m *mockAccountService)
 		wantStatus     int
 		wantFieldError map[string]string
 		wantErrorCode  string
-		assertOutbox   func(t *testing.T, arg *database.InsertOutboxParams)
 	}{
 		{
-			name:   "deletes user and stages outbox event",
+			name:   "deletes user",
 			userID: userID.String(),
 			body:   `{"password":"secret123"}`,
-			setupStore: func(m *mockMeStore) {
-				m.getUserByID = func(ctx context.Context, id pgtype.UUID) (database.User, error) {
-					if id != pgID {
-						t.Errorf("user_id = %v, want %v", id, pgID)
+			setupAccounts: func(m *mockAccountService) {
+				m.delete = func(_ context.Context, id uuid.UUID, password string) error {
+					if id != userID {
+						t.Errorf("delete user_id = %v, want %v", id, userID)
 					}
-					return database.User{
-						ID:           pgID,
-						Email:        "user@example.com",
-						Username:     "spacecadet",
-						PasswordHash: passwordHash,
-					}, nil
-				}
-				m.deleteUserByID = func(ctx context.Context, id pgtype.UUID) error {
-					if id != pgID {
-						t.Errorf("delete user_id = %v, want %v", id, pgID)
+					if password != "secret123" {
+						t.Errorf("password = %q, want secret123", password)
 					}
 					return nil
 				}
 			},
 			wantStatus: http.StatusNoContent,
-			assertOutbox: func(t *testing.T, arg *database.InsertOutboxParams) {
-				if arg == nil {
-					t.Fatal("InsertOutbox was not called")
-				}
-				if arg.EventType != "user.deleted" {
-					t.Errorf("event type = %q, want user.deleted", arg.EventType)
-				}
-				var payload events.UserDeleted
-				if err := json.Unmarshal(arg.Payload, &payload); err != nil {
-					t.Fatalf("decode outbox payload: %v", err)
-				}
-				if payload.UserID != userID.String() {
-					t.Errorf("payload user_id = %q, want %q", payload.UserID, userID.String())
-				}
-			},
 		},
 		{
 			name:          "invalid uuid",
@@ -396,13 +365,9 @@ func TestDeleteMe(t *testing.T) {
 			name:   "wrong password",
 			userID: userID.String(),
 			body:   `{"password":"wrongpassword"}`,
-			setupStore: func(m *mockMeStore) {
-				m.getUserByID = func(ctx context.Context, id pgtype.UUID) (database.User, error) {
-					return database.User{
-						ID:           pgID,
-						Email:        "user@example.com",
-						PasswordHash: passwordHash,
-					}, nil
+			setupAccounts: func(m *mockAccountService) {
+				m.delete = func(context.Context, uuid.UUID, string) error {
+					return account.ErrInvalidCredentials
 				}
 			},
 			wantStatus:    http.StatusUnauthorized,
@@ -412,61 +377,20 @@ func TestDeleteMe(t *testing.T) {
 			name:   "user not found",
 			userID: userID.String(),
 			body:   `{"password":"secret123"}`,
-			setupStore: func(m *mockMeStore) {
-				m.getUserByID = func(ctx context.Context, id pgtype.UUID) (database.User, error) {
-					return database.User{}, pgx.ErrNoRows
+			setupAccounts: func(m *mockAccountService) {
+				m.delete = func(context.Context, uuid.UUID, string) error {
+					return account.ErrNotFound
 				}
 			},
 			wantStatus:    http.StatusUnauthorized,
 			wantErrorCode: "USER_INVALID_CREDENTIALS",
 		},
 		{
-			name:   "get user store error",
+			name:   "delete error",
 			userID: userID.String(),
 			body:   `{"password":"secret123"}`,
-			setupStore: func(m *mockMeStore) {
-				m.getUserByID = func(ctx context.Context, id pgtype.UUID) (database.User, error) {
-					return database.User{}, errors.New("database down")
-				}
-			},
-			wantStatus:    http.StatusInternalServerError,
-			wantErrorCode: "INTERNAL_ERROR",
-		},
-		{
-			name:   "delete store error",
-			userID: userID.String(),
-			body:   `{"password":"secret123"}`,
-			setupStore: func(m *mockMeStore) {
-				m.getUserByID = func(ctx context.Context, id pgtype.UUID) (database.User, error) {
-					return database.User{
-						ID:           pgID,
-						PasswordHash: passwordHash,
-					}, nil
-				}
-				m.deleteUserByID = func(ctx context.Context, id pgtype.UUID) error {
-					return errors.New("database down")
-				}
-			},
-			wantStatus:    http.StatusInternalServerError,
-			wantErrorCode: "INTERNAL_ERROR",
-		},
-		{
-			name:   "outbox insert failure returns 500",
-			userID: userID.String(),
-			body:   `{"password":"secret123"}`,
-			setupStore: func(m *mockMeStore) {
-				m.getUserByID = func(ctx context.Context, id pgtype.UUID) (database.User, error) {
-					return database.User{
-						ID:           pgID,
-						PasswordHash: passwordHash,
-					}, nil
-				}
-				m.deleteUserByID = func(ctx context.Context, id pgtype.UUID) error {
-					return nil
-				}
-			},
-			setupOutbox: func(m *mockMeStore) {
-				m.insertOutbox = func(ctx context.Context, arg database.InsertOutboxParams) error {
+			setupAccounts: func(m *mockAccountService) {
+				m.delete = func(context.Context, uuid.UUID, string) error {
 					return errors.New("database down")
 				}
 			},
@@ -477,21 +401,12 @@ func TestDeleteMe(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var outboxArg *database.InsertOutboxParams
-			store := &mockMeStore{
-				insertOutbox: func(ctx context.Context, arg database.InsertOutboxParams) error {
-					outboxArg = &arg
-					return nil
-				},
-			}
-			if tt.setupStore != nil {
-				tt.setupStore(store)
-			}
-			if tt.setupOutbox != nil {
-				tt.setupOutbox(store)
+			accounts := &mockAccountService{}
+			if tt.setupAccounts != nil {
+				tt.setupAccounts(accounts)
 			}
 
-			handler, starter := newTestMeHandler(t, store)
+			handler := newTestMeHandler(t, accounts)
 			rec := httptest.NewRecorder()
 			req := newTestRequest(t, http.MethodDelete, "/users/me", tt.body)
 
@@ -507,15 +422,8 @@ func TestDeleteMe(t *testing.T) {
 			}
 
 			if tt.wantErrorCode != "" {
-				if starter.tx != nil && starter.tx.committed {
-					t.Errorf("transaction was committed on an error path")
-				}
 				wantErrorCode(t, rec, tt.wantErrorCode)
 				return
-			}
-
-			if tt.assertOutbox != nil {
-				tt.assertOutbox(t, outboxArg)
 			}
 		})
 	}
@@ -619,7 +527,7 @@ func TestChangePassword(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			manager := &mockSessionManager{changePassword: tt.changePassword}
-			handler, _ := newTestMeHandlerWithPasswordChanger(t, &mockMeStore{}, manager)
+			handler := newTestMeHandlerWithPasswordChanger(t, &mockAccountService{}, manager)
 			rec := httptest.NewRecorder()
 			req := newTestRequest(t, http.MethodPost, "/users/me/password", tt.body)
 
