@@ -10,9 +10,9 @@ info:
     `x-local-origin`). `servers` is intentionally omitted so relative-path
     conformance checks do not depend on a host.
 
-    Every `/dailies*` operation requires a bearer access token. Error responses
-    use the shared envelope; branch on `error.code`, not on HTTP status.
-    `X-Request-Id` is present on every response.
+    Every `/dailies*` and `/safe-orbit*` operation requires a bearer access
+    token. Error responses use the shared envelope; branch on `error.code`, not
+    on HTTP status. `X-Request-Id` is present on every response.
 
     `x-implementation-status: planned` marks locked Phase 1 contract changes
     that the Go handlers do not implement yet.
@@ -25,6 +25,8 @@ tags:
     description: Liveness.
   - name: dailies
     description: Recurring Player Dailies and their history.
+  - name: safe-orbit
+    description: Account-wide Safe Orbit pause intervals.
 
 paths:
   /health:
@@ -172,7 +174,7 @@ paths:
         `cursor` field error.
       tags: [dailies]
       x-implementation-status: implemented
-      x-ticket: "#150"
+      x-ticket: "#150, #341"
       security:
         - bearerAuth: []
       parameters:
@@ -192,6 +194,12 @@ paths:
             format: int32
             minimum: 1
             maximum: 100
+        - name: status
+          in: query
+          required: false
+          description: Optional filter to return only history rows with the given outcome.
+          schema:
+            $ref: "#/components/schemas/DailyHistoryStatus"
       responses:
         "200":
           description: One stable descending page of archived Daily outcomes.
@@ -392,6 +400,119 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /safe-orbit:
+    get:
+      operationId: safeOrbitGet
+      summary: Return the authenticated Player's active Safe Orbit state.
+      description: |
+        Always returns `200 OK` with `active` and `interval`. When no interval
+        is active (or before `users_cache` has any interval), returns
+        `{ "active": false, "interval": null }`.
+      tags: [safe-orbit]
+      x-implementation-status: implemented
+      x-ticket: "#341"
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Current Safe Orbit state.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SafeOrbitResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: safeOrbitActivate
+      summary: Activate an account-wide Safe Orbit pause interval.
+      description: |
+        Starts a new Safe Orbit interval at the server's current UTC instant
+        (`starts_at` is never retroactive). `ends_at` is optional; omitting it
+        leaves Safe Orbit open until manual exit. When supplied, `ends_at` must
+        be at least 1 hour after activation time.
+      tags: [safe-orbit]
+      x-implementation-status: implemented
+      x-ticket: "#341"
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivateSafeOrbitRequest"
+      responses:
+        "201":
+          description: Safe Orbit activated.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SafeOrbitResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/SafeOrbitAlreadyActive"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/DailyNotReady"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /safe-orbit/exit:
+    post:
+      operationId: safeOrbitExit
+      summary: Manually exit the active Safe Orbit interval.
+      description: |
+        Closes the active Safe Orbit interval by setting `ends_at` to the
+        server's current UTC instant. Exiting before `starts_at + 1 hour`
+        returns `409 SAFE_ORBIT_MIN_DURATION`.
+      tags: [safe-orbit]
+      x-implementation-status: implemented
+      x-ticket: "#341"
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Safe Orbit exited.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SafeOrbitResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/SafeOrbitNotFound"
+        "409":
+          $ref: "#/components/responses/SafeOrbitMinDuration"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/DailyNotReady"
+        default:
+          $ref: "#/components/responses/Error"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -445,6 +566,49 @@ components:
     DailyStatus:
       type: string
       enum: [PENDING, COMPLETED, MISSED]
+
+    DailyHistoryStatus:
+      type: string
+      enum: [COMPLETED, MISSED, SKIPPED]
+
+    ActivateSafeOrbitRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        ends_at:
+          type: [string, "null"]
+          format: date-time
+          description: Optional RFC3339 end instant; must be at least 1 hour from activation time.
+
+    SafeOrbitInterval:
+      type: object
+      required: [id, user_id, starts_at, ends_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: [string, "null"]
+          format: date-time
+
+    SafeOrbitResponse:
+      type: object
+      required: [active, interval]
+      additionalProperties: false
+      properties:
+        active:
+          type: boolean
+        interval:
+          oneOf:
+            - $ref: "#/components/schemas/SafeOrbitInterval"
+            - type: "null"
 
     DateOrDateTime:
       description: A `YYYY-MM-DD` date or an RFC3339 date-time.
@@ -607,7 +771,7 @@ components:
             - $ref: "#/components/schemas/ClockTime"
           description: Local occurrence wall-clock time derived from `due_date` in `time_zone`.
         status:
-          $ref: "#/components/schemas/DailyStatus"
+          $ref: "#/components/schemas/DailyHistoryStatus"
         completed_at:
           type: [string, "null"]
           format: date-time
@@ -780,6 +944,38 @@ components:
       description: >-
         The Daily is not mutable in its current state. Codes:
         DAILY_ALREADY_COMPLETED.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    SafeOrbitNotFound:
+      description: No active Safe Orbit interval exists. Code SAFE_ORBIT_NOT_ACTIVE.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    SafeOrbitAlreadyActive:
+      description: Safe Orbit is already active. Code SAFE_ORBIT_ALREADY_ACTIVE.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    SafeOrbitMinDuration:
+      description: >-
+        Safe Orbit cannot exit before its 1-hour minimum duration. Code
+        SAFE_ORBIT_MIN_DURATION.
       headers:
         X-Request-Id:
           $ref: "#/components/headers/XRequestId"

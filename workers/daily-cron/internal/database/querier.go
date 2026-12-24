@@ -12,6 +12,7 @@ type Querier interface {
 	CreateDailyHistory(ctx context.Context, arg CreateDailyHistoryParams) error
 	GetDamageAmount(ctx context.Context, difficulty string) (int32, error)
 	InsertOutbox(ctx context.Context, arg InsertOutboxParams) error
+	IsUserInSafeOrbitAt(ctx context.Context, arg IsUserInSafeOrbitAtParams) (bool, error)
 	// Selects up to `batch_size` COMPLETED dailies whose due_date has passed,
 	// locking them with SKIP LOCKED so concurrent worker instances don't collide.
 	ListCompletedExpiredDailies(ctx context.Context, arg ListCompletedExpiredDailiesParams) ([]ListCompletedExpiredDailiesRow, error)

@@ -59,9 +59,14 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
   (`[starts_at, ends_at)`, `SKIPPED` history outcome, no `daily.missed`
   emission, 1-hour minimum, no retroactivity), per-Daily streaks (`SKIPPED`
   transparent), and read-time consistency (`completed / (completed + missed)`
-  over rolling 7- and 30-day windows); approved contract, not implemented. The
-  Phase 1 baseline without pauses, streaks, or consistency remains in effect
-  until #341, #350, and #351 ship.
+  over rolling 7- and 30-day windows); approved contract, not implemented
+  (superseded for Safe Orbit backend/worker by `#341` below).
+  On 2026-12-21, #341 implemented Safe Orbit persistence (`007_safe_orbit.sql`,
+  mirrored in `workers/daily-cron`), `GET /safe-orbit`, `POST /safe-orbit`,
+  `POST /safe-orbit/exit`, `SKIPPED` history outcome + optional `status`
+  filter, and occurrence-time suspension in `workers/daily-cron`
+  (galaxify-monorepo@d334164). Read-time streaks/consistency (`#350`) and
+  frontend UI (`#351`) remain pending.
 - [Authenticated SSE player notifications (ADR-0021)](../adr/0021-authenticated-sse-player-notifications.md) —
   On 2026-12-17, #328 approved `fetch()`-based SSE over HTTP hosted on a
   dedicated stateless `apps/notification-service` (`GET /events/stream`), with

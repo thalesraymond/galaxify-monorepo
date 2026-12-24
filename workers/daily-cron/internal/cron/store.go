@@ -6,15 +6,23 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/timestamptz"
 	"github.com/thalesraymond/galaxify-monorepo/workers/daily-cron/internal/database"
+)
+
+const (
+	dailyStatusMissed  = "MISSED"
+	dailyStatusSkipped = "SKIPPED"
 )
 
 // Tx is the database surface used inside a missed-daily transaction.
 type Tx interface {
 	ListPendingExpiredDailies(ctx context.Context, before time.Time, limit int32) ([]database.ListPendingExpiredDailiesRow, error)
+	IsUserInSafeOrbitAt(ctx context.Context, userID pgtype.UUID, dueDate time.Time) (bool, error)
 	GetDamageAmount(ctx context.Context, difficulty string) (int32, error)
 	RollOverPendingDaily(ctx context.Context, daily database.ListPendingExpiredDailiesRow, now time.Time) error
+	SkipPendingDaily(ctx context.Context, daily database.ListPendingExpiredDailiesRow, now time.Time) error
 	ListCompletedExpiredDailies(ctx context.Context, before time.Time, limit int32) ([]database.ListCompletedExpiredDailiesRow, error)
 	ResetCompletedDaily(ctx context.Context, daily database.ListCompletedExpiredDailiesRow, now time.Time) error
 	InsertOutbox(ctx context.Context, arg database.InsertOutboxParams) error
@@ -73,6 +81,17 @@ func (t *pgTx) ListPendingExpiredDailies(ctx context.Context, before time.Time, 
 	return rows, nil
 }
 
+func (t *pgTx) IsUserInSafeOrbitAt(ctx context.Context, userID pgtype.UUID, dueDate time.Time) (bool, error) {
+	active, err := t.q.IsUserInSafeOrbitAt(ctx, database.IsUserInSafeOrbitAtParams{
+		UserID:  userID,
+		DueDate: timestamptz.FromTime(dueDate),
+	})
+	if err != nil {
+		return false, fmt.Errorf("check safe orbit for user %v: %w", userID, err)
+	}
+	return active, nil
+}
+
 func (t *pgTx) GetDamageAmount(ctx context.Context, difficulty string) (int32, error) {
 	damage, err := t.q.GetDamageAmount(ctx, difficulty)
 	if err != nil {
@@ -82,6 +101,14 @@ func (t *pgTx) GetDamageAmount(ctx context.Context, difficulty string) (int32, e
 }
 
 func (t *pgTx) RollOverPendingDaily(ctx context.Context, daily database.ListPendingExpiredDailiesRow, now time.Time) error {
+	return t.archiveAndRollOverPendingDaily(ctx, daily, now, dailyStatusMissed, timestamptz.FromTime(now))
+}
+
+func (t *pgTx) SkipPendingDaily(ctx context.Context, daily database.ListPendingExpiredDailiesRow, now time.Time) error {
+	return t.archiveAndRollOverPendingDaily(ctx, daily, now, dailyStatusSkipped, pgtype.Timestamptz{Valid: false})
+}
+
+func (t *pgTx) archiveAndRollOverPendingDaily(ctx context.Context, daily database.ListPendingExpiredDailiesRow, now time.Time, status string, missedAt pgtype.Timestamptz) error {
 	nowTz := timestamptz.FromTime(now)
 	if err := t.q.CreateDailyHistory(ctx, database.CreateDailyHistoryParams{
 		DailyID:     daily.ID,
@@ -91,7 +118,8 @@ func (t *pgTx) RollOverPendingDaily(ctx context.Context, daily database.ListPend
 		Difficulty:  daily.Difficulty,
 		DueDate:     daily.DueDate,
 		TimeZone:    daily.TimeZone,
-		MissedAt:    nowTz,
+		Status:      status,
+		MissedAt:    missedAt,
 	}); err != nil {
 		return fmt.Errorf("create daily history for %v: %w", daily.ID, err)
 	}

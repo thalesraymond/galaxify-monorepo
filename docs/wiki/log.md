@@ -337,3 +337,15 @@ for rollout compatibility); and added PostgreSQL concurrency, race, replay,
 rejection, conflict, and rollback integration tests in
 `apps/ship-service/internal/ship/ship_integration_test.go`. Downstream `#348`
 and `#355` remain pending.
+
+## [2026-12-21] implement | Suspend missed-Daily penalties during Safe Orbit (#341)
+
+Implemented account-wide Safe Orbit interval persistence (`007_safe_orbit.sql`,
+mirrored in `workers/daily-cron/sql/schema/schema.sql`), `GET /safe-orbit`,
+`POST /safe-orbit`, and `POST /safe-orbit/exit` with `users_cache FOR UPDATE`
+concurrency serialization and 1-hour minimum duration enforcement,
+`DailyHistory.status = 'SKIPPED'` with optional `GET /dailies/history?status=`
+filtering (`DailyHistoryStatus` in `docs/openapi/daily-service.yaml`), and
+occurrence-time `[starts_at, ends_at)` evaluation in `workers/daily-cron`
+(skipping `GetDamageAmount` and `daily.missed` outbox staging when paused).
+Read-time streaks/consistency (`#350`) and frontend UI (`#351`) remain pending.

@@ -165,13 +165,17 @@ func (req updateDailyRequest) deadlineFields() deadlineFields {
 	}
 }
 
-func (h *DailyHandler) parseUserID(w http.ResponseWriter, userID string) (uuid.UUID, bool) {
+func parseUserID(w http.ResponseWriter, userID string) (uuid.UUID, bool) {
 	id, err := uuid.Parse(userID)
 	if err != nil {
 		sharedhttp.WriteValidationError(w, map[string]string{"user_id": "invalid UUID"})
 		return uuid.Nil, false
 	}
 	return id, true
+}
+
+func (h *DailyHandler) parseUserID(w http.ResponseWriter, userID string) (uuid.UUID, bool) {
+	return parseUserID(w, userID)
 }
 
 func (h *DailyHandler) parsePathID(w http.ResponseWriter, rawID string) (uuid.UUID, bool) {
@@ -250,7 +254,7 @@ func (h *DailyHandler) ListDailies(w http.ResponseWriter, r *http.Request, userI
 
 	if status := q.Get("status"); status != "" {
 		s := daily.Status(status)
-		if !daily.IsValidStatus(s) {
+		if !daily.IsValidActiveStatus(s) {
 			sharedhttp.WriteValidationError(w, map[string]string{"status": "must be one of: PENDING, COMPLETED, MISSED"})
 			return
 		}
@@ -308,6 +312,14 @@ func (h *DailyHandler) ListDailyHistory(w http.ResponseWriter, r *http.Request, 
 	}
 
 	query := daily.HistoryQuery{Cursor: r.URL.Query().Get("cursor")}
+	if rawStatus := r.URL.Query().Get("status"); rawStatus != "" {
+		s := daily.Status(rawStatus)
+		if !daily.IsValidHistoryStatus(s) {
+			sharedhttp.WriteValidationError(w, map[string]string{"status": "must be one of: COMPLETED, MISSED, SKIPPED"})
+			return
+		}
+		query.Status = &s
+	}
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		limit, err := strconv.ParseInt(raw, 10, 32)
 		if err != nil || limit < 1 {
@@ -327,6 +339,10 @@ func (h *DailyHandler) ListDailyHistory(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		if errors.Is(err, daily.ErrInvalidHistoryCursor) {
 			sharedhttp.WriteValidationError(w, map[string]string{"cursor": "is invalid or expired"})
+			return
+		}
+		if errors.Is(err, daily.ErrInvalidHistoryStatus) {
+			sharedhttp.WriteValidationError(w, map[string]string{"status": "must be one of: COMPLETED, MISSED, SKIPPED"})
 			return
 		}
 		if errors.Is(err, daily.ErrPlayerNotReady) {

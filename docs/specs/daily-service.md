@@ -5,7 +5,7 @@ This document defines the implementation details for the Daily Service (Phase 1)
 ## Domain Model
 
 - **Daily**: `{ id, user_id, title, description, difficulty [EASY|MEDIUM|HARD], due_date, time_zone, status [PENDING|COMPLETED], created_at, updated_at }`. `due_date` is an RFC3339 instant and `time_zone` is an IANA zone retained until explicitly edited. Without a deadline, the backend assigns 23:59:59 today in the supplied zone (UTC when omitted); the frontend silently detects the browser's zone. Legacy clients may provide a **local deadline** (local due date + local due time) plus `time_zone`; an ambiguous fall-back wall time selects its first occurrence and a nonexistent spring-forward wall time moves to the first valid local instant after it. Responses also expose the derived `due_local_date`/`due_local_time` projection. All dailies are recurrent by design; active tasks in `dailies` represent the current cycle.
-- **DailyHistory**: `{ id, daily_id, user_id, title, description, difficulty, due_date, time_zone, status [COMPLETED|MISSED], completed_at, missed_at, archived_at }`. Archival log capturing the outcome and configured zone of each completed or missed daily cycle; the `due_local_date`/`due_local_time` projection is derived from `due_date` + `time_zone`.
+- **DailyHistory**: `{ id, daily_id, user_id, title, description, difficulty, due_date, time_zone, status [COMPLETED|MISSED|SKIPPED], completed_at, missed_at, archived_at }`. Archival log capturing the outcome and configured zone of each completed, missed, or Safe Orbit-skipped daily cycle; the `due_local_date`/`due_local_time` projection is derived from `due_date` + `time_zone`.
 - **Time Zone Validation**: `time_zone` must be an explicit IANA name (UTC is allowed). Go's process-dependent `Local` location and bare aliases are rejected so a deployment host's time zone can never change scheduling.
 - **Difficulty Mapping**: Difficulty maps to `reward_materials` and `damage_amount` via a static table/configuration (`difficulty_rewards`). This table is the single source of truth for both `GET /dailies/difficulties` and the awarded-material effect returned by completion.
 - **Content Limits**: A Daily `title` is at most 120 characters and its `description` at most 1000 characters, enforced in the domain and surfaced as `422 VALIDATION_FAILED` field errors on create and update.
@@ -18,9 +18,10 @@ Location: `apps/daily-service/sql/schema/`
 Tables:
 1. `users_cache`: Mirror of `user.created` payloads, primary key `user_id`.
 2. `dailies`: Holds active tasks for the current daily cycle. The `status` is either `PENDING` (due today) or `COMPLETED` (finished for today).
-3. `daily_history`: Archival log table for historical completions and misses.
+3. `daily_history`: Archival log table for historical completions, misses, and Safe Orbit skips.
 4. `difficulty_rewards`: Mapping table for difficulties to rewards/damage.
-5. `outbox` and `processed_events`: Managed per cross-cutting specs.
+5. `safe_orbit_intervals`: Account-wide half-open `[starts_at, ends_at)` Safe Orbit pause intervals owned by `users_cache(id)` (`ON DELETE CASCADE`), enforcing a 1-hour minimum duration `CHECK` and at most one open-ended interval per user via partial unique index.
+6. `outbox` and `processed_events`: Managed per cross-cutting specs.
 
 Required sqlc queries:
 - Create, List, Get, Update, Delete for `dailies`.
@@ -28,7 +29,8 @@ Required sqlc queries:
 - Complete daily: atomic transition `PENDING` -> `COMPLETED`, insert into `daily_history` (`status = 'COMPLETED'`).
 - Worker queries:
   - Select expired pending dailies (`status = 'PENDING' AND due_date < now()`) with `FOR UPDATE SKIP LOCKED`.
-  - Atomically log to `daily_history` (`status = 'MISSED'`) and reset active `dailies` (`status = 'PENDING'`, snap `due_date` forward).
+  - Check whether an overdue occurrence's `due_date` falls in a Safe Orbit interval (`[starts_at, ends_at)`) via `IsUserInSafeOrbitAt`.
+  - Atomically log to `daily_history` (`status = 'SKIPPED'`, `missed_at = NULL`) and reset active `dailies` (`status = 'PENDING'`, snap `due_date` forward) with no outbox event when paused; otherwise log `status = 'MISSED'` (`missed_at = now()`), snap `due_date` forward, and stage `daily.missed`.
   - Select expired completed dailies (`status = 'COMPLETED' AND due_date < now()`) with `FOR UPDATE SKIP LOCKED`.
   - Atomically reset active `dailies` (`status = 'PENDING'`, advance `due_date = due_date + INTERVAL '1 day'`).
 
@@ -38,14 +40,17 @@ Auth: Required (Bearer token via cross-cutting middleware).
 
 - `POST /dailies` — create a new recurring daily task with title, optional description, and difficulty. The frontend may send its detected IANA `time_zone` without prompting the Player; the backend assigns today's local deadline (23:59:59 in that zone, or UTC when omitted) and recurrence. Legacy clients may supply a local deadline (`due_local_date` + `due_local_time`) with an explicit IANA `time_zone`, or an RFC3339 `due_date`; supplying both is rejected. `title` is limited to 120 characters and `description` to 1000.
 - `GET /dailies` — list active dailies for the current cycle (filter by status and explicit RFC3339 `from`/`to` instants). The legacy `date`/`due_date` query parameters remain supported and are deprecated: they accept a `YYYY-MM-DD` day or an RFC3339 instant and select that UTC calendar day.
-- `GET /dailies/history` — list past execution history from `daily_history` (ordered by `due_date DESC`)
+- `GET /dailies/history` — list past execution history from `daily_history` (ordered by `due_date DESC`), with optional `status` filter (`COMPLETED`, `MISSED`, `SKIPPED`)
+- `GET /safe-orbit` — return `{ active, interval }` for the authenticated Player (`{ active: false, interval: null }` when no interval is active or unprovisioned)
+- `POST /safe-orbit` — activate an account-wide Safe Orbit interval starting at server `now()` with optional `ends_at` (`>= now() + 1h`); returns `201 Created`, `409 SAFE_ORBIT_ALREADY_ACTIVE`, `422 VALIDATION_FAILED`, or `503 DAILY_PLAYER_NOT_READY`
+- `POST /safe-orbit/exit` — exit the active Safe Orbit interval at server `now()`; returns `200 OK`, `404 SAFE_ORBIT_NOT_ACTIVE`, `409 SAFE_ORBIT_MIN_DURATION`, or `503 DAILY_PLAYER_NOT_READY`
 - `GET /dailies/difficulties` — list the backend-owned reward and missed-damage metadata for each difficulty tier in canonical EASY, MEDIUM, HARD order, so the frontend never duplicates reward/damage rules.
 - `GET /dailies/{id}` — get one active daily
 - `PATCH /dailies/{id}` — edit active daily (title, description, difficulty; permitted even if COMPLETED today). The same 120/1000 character limits apply.
 - `DELETE /dailies/{id}` — delete active recurring daily (permitted even if COMPLETED today; preserves past `daily_history`)
 - `POST /dailies/{id}/complete` — marks COMPLETED for today, inserts into `daily_history`, publishes `daily.completed` exactly once (via outbox), and returns the completed Daily plus its `awarded_materials` typed effect. Repeating the completion returns `409 DAILY_ALREADY_COMPLETED` without awarding materials again.
 
-While the Player's Daily state is unprovisioned, `POST /dailies`, `GET /dailies`, `GET /dailies/history`, `GET /dailies/{id}`, and `POST /dailies/{id}/complete` return `503 DAILY_PLAYER_NOT_READY`.
+While the Player's Daily state is unprovisioned, `POST /dailies`, `GET /dailies`, `GET /dailies/history`, `GET /dailies/{id}`, `POST /dailies/{id}/complete`, `POST /safe-orbit`, and `POST /safe-orbit/exit` return `503 DAILY_PLAYER_NOT_READY`. (`GET /safe-orbit` always returns `200 OK` with `{ "active": false, "interval": null }` when no interval is active or provisioned.)
 
 Errors return standard cross-cutting envelope format (e.g., codes like `DAILY_NOT_FOUND`, `DAILY_ALREADY_COMPLETED`, `DAILY_PLAYER_NOT_READY`).
 
@@ -70,12 +75,12 @@ Runs in `workers/daily-cron` as a standalone worker. Responsible for rolling act
 - **Timezone Model**: Evaluates the UTC `due_date` instant against UTC `now()`, then advances recurrence by local calendar day in the persisted IANA `time_zone`. An ambiguous fall-back wall time selects its first occurrence; a nonexistent spring-forward wall time advances to the first valid local instant after it.
 - **Batch Size**: Processes in batches of 500 using `LIMIT` and `FOR UPDATE SKIP LOCKED`.
 - **Two-Phase Sweep**:
-  1. **Missed Pending Sweep**:
+  1. **Expired Pending Sweep**:
      - Finds `status = 'PENDING' AND due_date < now()`.
-     - Atomically inserts a `MISSED` record into `daily_history` (`missed_at = now()`).
-      - Snaps `due_date` forward by local calendar days until `due_date > now()`, preserving the configured-zone wall-clock deadline.
-     - Leaves `status = 'PENDING'` for the new cycle.
-     - Stages a `daily.missed` event in the `outbox` table within the same transaction.
+     - Evaluates each occurrence's `due_date` against `safe_orbit_intervals` using the half-open interval `[starts_at, ends_at)`.
+     - If paused: skips `GetDamageAmount`, inserts a `SKIPPED` record into `daily_history` (`completed_at = NULL`, `missed_at = NULL`), snaps `due_date` forward past `now()`, leaves `status = 'PENDING'`, and stages **no** `daily.missed` event.
+     - If not paused: inserts a `MISSED` record into `daily_history` (`missed_at = now()`), snaps `due_date` forward past `now()`, leaves `status = 'PENDING'`, and stages a `daily.missed` event in the `outbox` table within the same transaction.
+     - Drains the outbox after a batch only when at least one `daily.missed` event was staged.
   2. **Completed Reset Sweep**:
      - Finds `status = 'COMPLETED' AND due_date < now()`.
       - Advances the due date by one local calendar day and resets `status = 'PENDING'` for the new cycle.
@@ -95,9 +100,9 @@ shared `pkg/events.OutboxDrainer` (see cross-cutting §6 and ADR-0004).
 - Streaks/achievements.
 - Push notifications.
 
-## Safe Orbit, Streaks, and Consistency (Approved Contract, Not Implemented)
+## Safe Orbit, Streaks, and Consistency
 
-**Status:** Approved contract, not implemented. Source: [#329](https://github.com/thalesraymond/galaxify-monorepo/issues/329) and [ADR-0022](../adr/0022-safe-orbit-streaks-and-consistency.md). The Phase 1 baseline above remains the delivered behavior until downstream implementation tickets (`#341`, `#350`, `#351`) ship.
+**Status:** Safe Orbit interval persistence, HTTP API (`GET /safe-orbit`, `POST /safe-orbit`, `POST /safe-orbit/exit`), `DailyHistory.status = 'SKIPPED'`, optional `GET /dailies/history?status=`, and `workers/daily-cron` occurrence-time suspension are **implemented** by [#341](https://github.com/thalesraymond/galaxify-monorepo/issues/341). Read-time streaks/consistency (`#350`) and frontend UI (`#351`) remain approved contracts not yet implemented. Source: [#329](https://github.com/thalesraymond/galaxify-monorepo/issues/329) and [ADR-0022](../adr/0022-safe-orbit-streaks-and-consistency.md).
 
 ### 1. Safe Orbit (Account-Wide Pause)
 

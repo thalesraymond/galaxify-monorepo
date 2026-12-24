@@ -33,4 +33,17 @@ var (
 	// provisioning: the user.created consumer has not yet populated users_cache,
 	// so Daily facts cannot be established. It is retryable, not terminal.
 	ErrPlayerNotReady = errors.New("daily player state not ready")
+
+	// ErrInvalidHistoryStatus indicates an unsupported Daily History status filter.
+	ErrInvalidHistoryStatus = errors.New("invalid daily history status")
+
+	// ErrSafeOrbitAlreadyActive indicates Safe Orbit is already active for the Player.
+	ErrSafeOrbitAlreadyActive = errors.New("safe orbit already active")
+
+	// ErrSafeOrbitNotActive indicates no Safe Orbit interval is currently active for the Player.
+	ErrSafeOrbitNotActive = errors.New("safe orbit not active")
+
+	// ErrSafeOrbitMinDuration indicates a requested Safe Orbit end or manual exit
+	// would violate the 1-hour minimum duration.
+	ErrSafeOrbitMinDuration = errors.New("safe orbit minimum duration is 1 hour")
 )

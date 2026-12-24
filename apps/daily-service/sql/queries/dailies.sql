@@ -73,6 +73,7 @@ INSERT INTO daily_history (
 -- cursor nargs are all-or-nothing: when they are NULL the first page is read.
 SELECT * FROM daily_history
 WHERE user_id = $1
+  AND (sqlc.narg('status')::text IS NULL OR status = sqlc.narg('status'))
   AND (
     sqlc.narg('cursor_due_date')::timestamptz IS NULL
     OR (due_date, archived_at, id) < (

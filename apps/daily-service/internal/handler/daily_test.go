@@ -1495,6 +1495,37 @@ func TestListDailyHistory(t *testing.T) {
 			},
 		},
 		{
+			name: "filters history by SKIPPED status",
+			path: "/dailies/history?status=SKIPPED",
+			setupManager: func(m *mockDailyManager) {
+				m.listHistory = func(ctx context.Context, uID uuid.UUID, query daily.HistoryQuery) (daily.HistoryPage, error) {
+					if query.Status == nil || *query.Status != daily.StatusSkipped {
+						t.Errorf("query.Status = %v, want SKIPPED", query.Status)
+					}
+					skipped := completedItem
+					skipped.Status = daily.StatusSkipped
+					skipped.CompletedAt = nil
+					skipped.MissedAt = nil
+					return daily.HistoryPage{Items: []daily.DailyHistory{skipped}}, nil
+				}
+			},
+			wantStatus: http.StatusOK,
+			assertResponse: func(t *testing.T, resp testDailyHistoryPageResponse) {
+				if len(resp.Items) != 1 || resp.Items[0].Status != "SKIPPED" {
+					t.Fatalf("items = %+v, want 1 SKIPPED item", resp.Items)
+				}
+				if resp.Items[0].CompletedAt != nil || resp.Items[0].MissedAt != nil {
+					t.Errorf("expected nil timestamps for SKIPPED, got %+v", resp.Items[0])
+				}
+			},
+		},
+		{
+			name:           "rejects PENDING as history status filter",
+			path:           "/dailies/history?status=PENDING",
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"status": "must be one of: COMPLETED, MISSED, SKIPPED"},
+		},
+		{
 			name:           "rejects a non-positive limit",
 			path:           "/dailies/history?limit=0",
 			wantStatus:     http.StatusUnprocessableEntity,

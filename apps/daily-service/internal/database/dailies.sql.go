@@ -209,20 +209,22 @@ func (q *Queries) ListDailies(ctx context.Context, arg ListDailiesParams) ([]Dai
 const listDailyHistory = `-- name: ListDailyHistory :many
 SELECT id, daily_id, user_id, title, description, difficulty, due_date, status, completed_at, missed_at, archived_at, time_zone FROM daily_history
 WHERE user_id = $1
+  AND ($2::text IS NULL OR status = $2)
   AND (
-    $2::timestamptz IS NULL
+    $3::timestamptz IS NULL
     OR (due_date, archived_at, id) < (
-        $2::timestamptz,
         $3::timestamptz,
-        $4::uuid
+        $4::timestamptz,
+        $5::uuid
     )
   )
 ORDER BY due_date DESC, archived_at DESC, id DESC
-LIMIT $5::int
+LIMIT $6::int
 `
 
 type ListDailyHistoryParams struct {
 	UserID           pgtype.UUID
+	Status           pgtype.Text
 	CursorDueDate    pgtype.Timestamptz
 	CursorArchivedAt pgtype.Timestamptz
 	CursorID         pgtype.UUID
@@ -235,6 +237,7 @@ type ListDailyHistoryParams struct {
 func (q *Queries) ListDailyHistory(ctx context.Context, arg ListDailyHistoryParams) ([]DailyHistory, error) {
 	rows, err := q.db.Query(ctx, listDailyHistory,
 		arg.UserID,
+		arg.Status,
 		arg.CursorDueDate,
 		arg.CursorArchivedAt,
 		arg.CursorID,

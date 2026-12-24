@@ -19,13 +19,15 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
 )
 
-func newDailyConformance(t *testing.T, manager dailyManager) (*http.ServeMux, http.Handler, *testTokenSigner) {
+func newDailyConformance(t *testing.T, manager dailyManager, safeOrbit safeOrbitManager) (*http.ServeMux, http.Handler, *testTokenSigner) {
 	t.Helper()
 	signer := newTestTokenSigner()
 	authHandshake := sharedhttp.NewAuthHandshake(auth.NewStaticJWKSCache(signer.kid, signer.priv.Public()))
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mux := http.NewServeMux()
 	NewHealthHandler("daily-service").RegisterHealthRoutes(mux)
-	NewDailyHandler(manager, authHandshake, slog.New(slog.NewTextHandler(io.Discard, nil))).RegisterDailyRoutes(mux)
+	NewDailyHandler(manager, authHandshake, logger).RegisterDailyRoutes(mux)
+	NewSafeOrbitHandler(safeOrbit, authHandshake, logger).RegisterSafeOrbitRoutes(mux)
 	return mux, sharedhttp.RequestIDMiddleware(mux), signer
 }
 
@@ -41,9 +43,12 @@ func TestOpenAPIConformance(t *testing.T) {
 		{Method: http.MethodPatch, Path: "/dailies/{id}"},
 		{Method: http.MethodDelete, Path: "/dailies/{id}"},
 		{Method: http.MethodPost, Path: "/dailies/{id}/complete"},
+		{Method: http.MethodGet, Path: "/safe-orbit"},
+		{Method: http.MethodPost, Path: "/safe-orbit"},
+		{Method: http.MethodPost, Path: "/safe-orbit/exit"},
 	}
 
-	mux, _, _ := newDailyConformance(t, &mockDailyManager{})
+	mux, _, _ := newDailyConformance(t, &mockDailyManager{}, &mockSafeOrbitManager{})
 	httpcontract.AssertRoutePatterns(t, mux, registered)
 	httpcontract.AssertRouteCoverage(t, doc, registered)
 
@@ -64,18 +69,46 @@ func TestOpenAPIConformance(t *testing.T) {
 		Status: daily.StatusCompleted, CompletedAt: &completedAt, ArchivedAt: completedAt.Add(time.Second),
 	}
 
+	safeOrbitID := uuid.New()
+	safeOrbitStarts := dueDate
+	safeOrbitEnds := dueDate.Add(24 * time.Hour)
+	safeOrbitActive := daily.SafeOrbitState{
+		Active: true,
+		Interval: &daily.SafeOrbitInterval{
+			ID:       safeOrbitID,
+			UserID:   userID,
+			StartsAt: safeOrbitStarts,
+			EndsAt:   &safeOrbitEnds,
+		},
+	}
+	safeOrbitExited := daily.SafeOrbitState{
+		Active: false,
+		Interval: &daily.SafeOrbitInterval{
+			ID:       safeOrbitID,
+			UserID:   userID,
+			StartsAt: safeOrbitStarts,
+			EndsAt:   &safeOrbitEnds,
+		},
+	}
+	skippedHistory := daily.DailyHistory{
+		ID: uuid.New(), DailyID: dailyID, UserID: userID, Title: "Explore Mars",
+		Description: "scan surface", Difficulty: daily.DifficultyMedium, DueDate: dueDate, TimeZone: "UTC",
+		Status: daily.StatusSkipped, ArchivedAt: completedAt.Add(time.Second),
+	}
+
 	createBody := `{"title":"Explore Mars","description":"scan surface","difficulty":"MEDIUM","due_date":"2026-09-15T10:00:00Z","time_zone":"UTC"}`
 	createLocalDeadlineBody := `{"title":"Explore Mars","description":"scan surface","difficulty":"MEDIUM","due_local_date":"2026-09-15","due_local_time":"09:00","time_zone":"America/New_York"}`
 
 	tests := []struct {
-		name         string
-		method       string
-		target       string
-		body         string
-		noAuth       bool
-		configure    func(*mockDailyManager)
-		wantStatus   int
-		responseOnly bool
+		name               string
+		method             string
+		target             string
+		body               string
+		noAuth             bool
+		configure          func(*mockDailyManager)
+		configureSafeOrbit func(*mockSafeOrbitManager)
+		wantStatus         int
+		responseOnly       bool
 	}{
 		{name: "health", method: http.MethodGet, target: "/health", noAuth: true, wantStatus: http.StatusOK},
 		{
@@ -355,6 +388,133 @@ func TestOpenAPIConformance(t *testing.T) {
 			wantStatus: http.StatusInternalServerError,
 		},
 		{
+			name: "history filtered by skipped status", method: http.MethodGet, target: "/dailies/history?status=SKIPPED",
+			configure: func(m *mockDailyManager) {
+				m.listHistory = func(_ context.Context, _ uuid.UUID, query daily.HistoryQuery) (daily.HistoryPage, error) {
+					if query.Status == nil || *query.Status != daily.StatusSkipped {
+						return daily.HistoryPage{}, errors.New("unexpected status filter")
+					}
+					return daily.HistoryPage{Items: []daily.DailyHistory{skippedHistory}}, nil
+				}
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "history invalid status filter", method: http.MethodGet, target: "/dailies/history?status=PENDING",
+			wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
+		{
+			name: "list dailies rejects skipped status", method: http.MethodGet, target: "/dailies?status=SKIPPED",
+			wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
+		{
+			name: "get safe orbit inactive", method: http.MethodGet, target: "/safe-orbit",
+			configureSafeOrbit: func(m *mockSafeOrbitManager) {
+				m.get = func(context.Context, uuid.UUID) (daily.SafeOrbitState, error) {
+					return daily.SafeOrbitState{Active: false}, nil
+				}
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "get safe orbit active", method: http.MethodGet, target: "/safe-orbit",
+			configureSafeOrbit: func(m *mockSafeOrbitManager) {
+				m.get = func(context.Context, uuid.UUID) (daily.SafeOrbitState, error) {
+					return safeOrbitActive, nil
+				}
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "get safe orbit missing auth", method: http.MethodGet, target: "/safe-orbit",
+			noAuth: true, wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name: "activate safe orbit scheduled", method: http.MethodPost, target: "/safe-orbit",
+			body: `{"ends_at":"2026-09-16T10:00:00Z"}`,
+			configureSafeOrbit: func(m *mockSafeOrbitManager) {
+				m.activate = func(context.Context, daily.ActivateSafeOrbitInput) (daily.SafeOrbitState, error) {
+					return safeOrbitActive, nil
+				}
+			},
+			wantStatus: http.StatusCreated,
+		},
+		{
+			name: "activate safe orbit open ended", method: http.MethodPost, target: "/safe-orbit",
+			body: `{}`,
+			configureSafeOrbit: func(m *mockSafeOrbitManager) {
+				m.activate = func(context.Context, daily.ActivateSafeOrbitInput) (daily.SafeOrbitState, error) {
+					return daily.SafeOrbitState{
+						Active: true,
+						Interval: &daily.SafeOrbitInterval{
+							ID: safeOrbitID, UserID: userID, StartsAt: safeOrbitStarts,
+						},
+					}, nil
+				}
+			},
+			wantStatus: http.StatusCreated,
+		},
+		{
+			name: "activate safe orbit conflict", method: http.MethodPost, target: "/safe-orbit",
+			body: `{}`,
+			configureSafeOrbit: func(m *mockSafeOrbitManager) {
+				m.activate = func(context.Context, daily.ActivateSafeOrbitInput) (daily.SafeOrbitState, error) {
+					return daily.SafeOrbitState{}, daily.ErrSafeOrbitAlreadyActive
+				}
+			},
+			wantStatus: http.StatusConflict,
+		},
+		{
+			name: "activate safe orbit invalid ends_at", method: http.MethodPost, target: "/safe-orbit",
+			body: `{"ends_at":"bad"}`, wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
+		{
+			name: "activate safe orbit not ready", method: http.MethodPost, target: "/safe-orbit",
+			body: `{}`,
+			configureSafeOrbit: func(m *mockSafeOrbitManager) {
+				m.activate = func(context.Context, daily.ActivateSafeOrbitInput) (daily.SafeOrbitState, error) {
+					return daily.SafeOrbitState{}, daily.ErrPlayerNotReady
+				}
+			},
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name: "exit safe orbit", method: http.MethodPost, target: "/safe-orbit/exit",
+			configureSafeOrbit: func(m *mockSafeOrbitManager) {
+				m.exit = func(context.Context, uuid.UUID) (daily.SafeOrbitState, error) {
+					return safeOrbitExited, nil
+				}
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "exit safe orbit not active", method: http.MethodPost, target: "/safe-orbit/exit",
+			configureSafeOrbit: func(m *mockSafeOrbitManager) {
+				m.exit = func(context.Context, uuid.UUID) (daily.SafeOrbitState, error) {
+					return daily.SafeOrbitState{}, daily.ErrSafeOrbitNotActive
+				}
+			},
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name: "exit safe orbit min duration", method: http.MethodPost, target: "/safe-orbit/exit",
+			configureSafeOrbit: func(m *mockSafeOrbitManager) {
+				m.exit = func(context.Context, uuid.UUID) (daily.SafeOrbitState, error) {
+					return daily.SafeOrbitState{}, daily.ErrSafeOrbitMinDuration
+				}
+			},
+			wantStatus: http.StatusConflict,
+		},
+		{
+			name: "exit safe orbit not ready", method: http.MethodPost, target: "/safe-orbit/exit",
+			configureSafeOrbit: func(m *mockSafeOrbitManager) {
+				m.exit = func(context.Context, uuid.UUID) (daily.SafeOrbitState, error) {
+					return daily.SafeOrbitState{}, daily.ErrPlayerNotReady
+				}
+			},
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
 			name: "complete daily missing auth", method: http.MethodPost, target: "/dailies/" + dailyID.String() + "/complete",
 			noAuth: true, wantStatus: http.StatusUnauthorized,
 		},
@@ -366,7 +526,11 @@ func TestOpenAPIConformance(t *testing.T) {
 			if tc.configure != nil {
 				tc.configure(manager)
 			}
-			_, router, signer := newDailyConformance(t, manager)
+			safeOrbit := &mockSafeOrbitManager{}
+			if tc.configureSafeOrbit != nil {
+				tc.configureSafeOrbit(safeOrbit)
+			}
+			_, router, signer := newDailyConformance(t, manager, safeOrbit)
 
 			buildRequest := func() *http.Request {
 				var body io.Reader

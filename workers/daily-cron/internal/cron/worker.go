@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/thalesraymond/galaxify-monorepo/pkg/events"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
@@ -81,22 +82,36 @@ func WithClock(now func() time.Time) WorkerOption {
 	}
 }
 
+type markBatchStats struct {
+	missed  int
+	skipped int
+}
+
+func (s markBatchStats) total() int {
+	return s.missed + s.skipped
+}
+
 // Tick runs one full mark and rollover cycle:
-// 1. Missed Pending Sweep: finds expired PENDING dailies, records them in daily_history as MISSED,
-// snaps due_date forward to the next cycle, and stages a daily.missed event.
-// 2. Completed Reset Sweep: finds expired COMPLETED dailies, resets status to PENDING, and advances due_date by 1 day.
+// 1. Expired Pending Sweep: finds expired PENDING dailies, evaluates each
+// occurrence's due_date against Safe Orbit intervals (recording SKIPPED with no
+// outbox event when paused, or MISSED with a daily.missed event otherwise), and
+// snaps due_date forward to the next cycle.
+// 2. Completed Reset Sweep: finds expired COMPLETED dailies, resets status to
+// PENDING, and advances due_date by 1 day.
 func (w *Worker) Tick(ctx context.Context) error {
 	now := w.now().UTC()
 	for {
-		marked, err := w.markBatch(ctx, now)
+		stats, err := w.markBatch(ctx, now)
 		if err != nil {
 			return fmt.Errorf("mark missed batch: %w", err)
 		}
-		if marked == 0 {
+		if stats.total() == 0 {
 			break
 		}
-		w.logger.Info("marked dailies missed", "count", marked)
-		w.drainer.Drain(ctx, drainBatchSize)
+		w.logger.Info("processed expired pending dailies", "missed", stats.missed, "skipped", stats.skipped)
+		if stats.missed > 0 {
+			w.drainer.Drain(ctx, drainBatchSize)
+		}
 	}
 
 	for {
@@ -113,12 +128,13 @@ func (w *Worker) Tick(ctx context.Context) error {
 	return nil
 }
 
-// markBatch atomically logs up to batchSize pending expired dailies to
-// daily_history as MISSED, snaps their due_date forward, and stages a
-// daily.missed outbox event for each inside a single transaction. It returns
-// the number of dailies processed.
-func (w *Worker) markBatch(ctx context.Context, now time.Time) (int, error) {
-	var marked int
+// markBatch atomically resolves up to batchSize pending expired dailies inside
+// a single transaction: occurrences whose due_date falls inside a Safe Orbit
+// interval [starts_at, ends_at) are recorded as SKIPPED with no hull damage or
+// outbox event; all other occurrences are recorded as MISSED and stage a
+// daily.missed outbox event. Both paths snap due_date forward past now.
+func (w *Worker) markBatch(ctx context.Context, now time.Time) (markBatchStats, error) {
+	var stats markBatchStats
 	err := w.store.WithTx(ctx, func(tx Tx) error {
 		dailies, err := tx.ListPendingExpiredDailies(ctx, now, w.batchSize)
 		if err != nil {
@@ -130,18 +146,25 @@ func (w *Worker) markBatch(ctx context.Context, now time.Time) (int, error) {
 
 		for _, daily := range dailies {
 			itemCtx, span := otel.Tracer("galaxify/daily-cron").Start(ctx, "daily.rollover")
+			inSafeOrbit, err := tx.IsUserInSafeOrbitAt(itemCtx, daily.UserID, daily.DueDate.Time)
+			if err != nil {
+				return failRolloverSpan(span, err)
+			}
+			if inSafeOrbit {
+				if err := tx.SkipPendingDaily(itemCtx, daily, now); err != nil {
+					return failRolloverSpan(span, err)
+				}
+				stats.skipped++
+				span.End()
+				continue
+			}
+
 			damage, err := tx.GetDamageAmount(itemCtx, daily.Difficulty)
 			if err != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
-				span.End()
-				return err
+				return failRolloverSpan(span, err)
 			}
 			if err := tx.RollOverPendingDaily(itemCtx, daily, now); err != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
-				span.End()
-				return err
+				return failRolloverSpan(span, err)
 			}
 			payload, err := json.Marshal(events.DailyMissed{
 				Version:      1,
@@ -150,10 +173,7 @@ func (w *Worker) markBatch(ctx context.Context, now time.Time) (int, error) {
 				DamageAmount: int(damage),
 			})
 			if err != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
-				span.End()
-				return fmt.Errorf("marshal daily.missed event: %w", err)
+				return failRolloverSpan(span, fmt.Errorf("marshal daily.missed event: %w", err))
 			}
 			traceparent, tracestate := telemetry.InjectTraceContext(itemCtx)
 			if err := tx.InsertOutbox(itemCtx, database.InsertOutboxParams{
@@ -163,21 +183,25 @@ func (w *Worker) markBatch(ctx context.Context, now time.Time) (int, error) {
 				Traceparent: pgtype.Text{String: traceparent, Valid: traceparent != ""},
 				Tracestate:  pgtype.Text{String: tracestate, Valid: tracestate != ""},
 			}); err != nil {
-				span.RecordError(err)
-				span.SetStatus(codes.Error, err.Error())
-				span.End()
-				return err
+				return failRolloverSpan(span, err)
 			}
+			stats.missed++
 			span.End()
 		}
 
-		marked = len(dailies)
 		return nil
 	})
 	if err != nil {
-		return 0, err
+		return markBatchStats{}, err
 	}
-	return marked, nil
+	return stats, nil
+}
+
+func failRolloverSpan(span trace.Span, err error) error {
+	span.RecordError(err)
+	span.SetStatus(codes.Error, err.Error())
+	span.End()
+	return err
 }
 
 // resetCompletedBatch resets up to batchSize expired completed dailies to PENDING

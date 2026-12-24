@@ -92,6 +92,10 @@ type mockStore struct {
 	listDailyHistory      func(ctx context.Context, arg database.ListDailyHistoryParams) ([]database.DailyHistory, error)
 	insertOutbox          func(ctx context.Context, arg database.InsertOutboxParams) error
 	userCacheExists       func(ctx context.Context, id pgtype.UUID) (bool, error)
+	lockUserCache         func(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
+	getActiveSafeOrbit    func(ctx context.Context, arg database.GetActiveSafeOrbitParams) (database.SafeOrbitInterval, error)
+	createSafeOrbit       func(ctx context.Context, arg database.CreateSafeOrbitParams) (database.SafeOrbitInterval, error)
+	exitSafeOrbit         func(ctx context.Context, arg database.ExitSafeOrbitParams) (database.SafeOrbitInterval, error)
 }
 
 func (m *mockStore) CreateDaily(ctx context.Context, arg database.CreateDailyParams) (database.Daily, error) {
@@ -176,6 +180,34 @@ func (m *mockStore) InsertOutbox(ctx context.Context, arg database.InsertOutboxP
 		return m.insertOutbox(ctx, arg)
 	}
 	return errors.New("unexpected InsertOutbox")
+}
+
+func (m *mockStore) LockUserCache(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error) {
+	if m.lockUserCache != nil {
+		return m.lockUserCache(ctx, id)
+	}
+	return pgtype.UUID{}, errors.New("unexpected LockUserCache")
+}
+
+func (m *mockStore) GetActiveSafeOrbit(ctx context.Context, arg database.GetActiveSafeOrbitParams) (database.SafeOrbitInterval, error) {
+	if m.getActiveSafeOrbit != nil {
+		return m.getActiveSafeOrbit(ctx, arg)
+	}
+	return database.SafeOrbitInterval{}, errors.New("unexpected GetActiveSafeOrbit")
+}
+
+func (m *mockStore) CreateSafeOrbit(ctx context.Context, arg database.CreateSafeOrbitParams) (database.SafeOrbitInterval, error) {
+	if m.createSafeOrbit != nil {
+		return m.createSafeOrbit(ctx, arg)
+	}
+	return database.SafeOrbitInterval{}, errors.New("unexpected CreateSafeOrbit")
+}
+
+func (m *mockStore) ExitSafeOrbit(ctx context.Context, arg database.ExitSafeOrbitParams) (database.SafeOrbitInterval, error) {
+	if m.exitSafeOrbit != nil {
+		return m.exitSafeOrbit(ctx, arg)
+	}
+	return database.SafeOrbitInterval{}, errors.New("unexpected ExitSafeOrbit")
 }
 
 func TestDailyManager_Create(t *testing.T) {

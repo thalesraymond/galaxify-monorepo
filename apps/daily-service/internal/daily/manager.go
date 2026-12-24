@@ -42,6 +42,10 @@ type Store interface {
 	ListDailyHistory(ctx context.Context, arg database.ListDailyHistoryParams) ([]database.DailyHistory, error)
 	InsertOutbox(ctx context.Context, arg database.InsertOutboxParams) error
 	UserCacheExists(ctx context.Context, id pgtype.UUID) (bool, error)
+	LockUserCache(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
+	GetActiveSafeOrbit(ctx context.Context, arg database.GetActiveSafeOrbitParams) (database.SafeOrbitInterval, error)
+	CreateSafeOrbit(ctx context.Context, arg database.CreateSafeOrbitParams) (database.SafeOrbitInterval, error)
+	ExitSafeOrbit(ctx context.Context, arg database.ExitSafeOrbitParams) (database.SafeOrbitInterval, error)
 }
 
 // Manager defines the high-leverage domain interface for the Daily Task Lifecycle.
@@ -63,6 +67,7 @@ type DailyManager struct {
 	baseStore    Store
 	logger       *slog.Logger
 	cursorCodec  historyCursorCodec
+	now          func() time.Time
 }
 
 // DailyManagerOption configures DailyManager.
@@ -86,6 +91,19 @@ func WithHistoryCursorSigningKey(key []byte) DailyManagerOption {
 	}
 }
 
+// WithDailyManagerClock overrides the clock used for Safe Orbit timestamps.
+func WithDailyManagerClock(now func() time.Time) DailyManagerOption {
+	return func(m *DailyManager) {
+		if now != nil {
+			m.now = now
+		}
+	}
+}
+
+func (m *DailyManager) utcNow() time.Time {
+	return m.now().UTC().Truncate(time.Microsecond)
+}
+
 // NewDailyManager creates a DailyManager.
 func NewDailyManager(
 	pool TxStarter,
@@ -99,6 +117,7 @@ func NewDailyManager(
 		baseStore:    baseStore,
 		logger:       slog.Default(),
 		cursorCodec:  defaultHistoryCursorCodec,
+		now:          time.Now,
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -209,6 +228,12 @@ func (m *DailyManager) ListHistory(ctx context.Context, userID uuid.UUID, query 
 	params := database.ListDailyHistoryParams{
 		UserID:   pgtype.UUID{Bytes: userID, Valid: true},
 		PageSize: int32(pageSize) + 1, // read one extra to detect a following page
+	}
+	if query.Status != nil {
+		if !IsValidHistoryStatus(*query.Status) {
+			return HistoryPage{}, ErrInvalidHistoryStatus
+		}
+		params.Status = pgtype.Text{String: string(*query.Status), Valid: true}
 	}
 	if query.Cursor != "" {
 		cursor, err := m.cursorCodec.decode(query.Cursor)
