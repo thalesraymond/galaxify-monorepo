@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/thalesraymond/galaxify-monorepo/compare/pkg-v1.1.0...pkg-v1.2.0) (2026-12-24)
+
+
+### Features
+
+* **ship:** serialize spending and add idempotent expedition funding ([#335](https://github.com/thalesraymond/galaxify-monorepo/issues/335)) ([#398](https://github.com/thalesraymond/galaxify-monorepo/issues/398)) ([455b941](https://github.com/thalesraymond/galaxify-monorepo/commit/455b941c47c9a27679990480afc68fddbf3e5a01))
+
 ## [1.1.0](https://github.com/thalesraymond/galaxify-monorepo/compare/pkg-v1.0.0...pkg-v1.1.0) (2026-12-18)
 
 

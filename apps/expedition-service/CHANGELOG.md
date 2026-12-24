@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/thalesraymond/galaxify-monorepo/compare/expedition-service-v1.1.0...expedition-service-v1.2.0) (2026-12-24)
+
+
+### Features
+
+* **expedition:** implement Fleet membership and contribution accounting ([#346](https://github.com/thalesraymond/galaxify-monorepo/issues/346)) ([#400](https://github.com/thalesraymond/galaxify-monorepo/issues/400)) ([c62da2d](https://github.com/thalesraymond/galaxify-monorepo/commit/c62da2d627452285774a2b0694a145d8601c40cf))
+
 ## [1.1.0](https://github.com/thalesraymond/galaxify-monorepo/compare/expedition-service-v1.0.0...expedition-service-v1.1.0) (2026-12-18)
 
 
