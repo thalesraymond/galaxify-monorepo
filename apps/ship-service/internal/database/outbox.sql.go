@@ -17,9 +17,9 @@ SELECT COUNT(*)::bigint FROM outbox WHERE status = 'PENDING'
 
 func (q *Queries) CountPendingOutbox(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, countPendingOutbox)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const insertOutbox = `-- name: InsertOutbox :exec

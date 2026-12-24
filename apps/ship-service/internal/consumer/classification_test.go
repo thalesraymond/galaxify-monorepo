@@ -40,6 +40,13 @@ func TestShipConsumerErrorClassification(t *testing.T) {
 		}); !events.IsRetryable(err) {
 			t.Errorf("HandleExpeditionCompleted(ErrNoRows) IsRetryable = false, want true (err=%v)", err)
 		}
+
+		fundingTx := &fundingFakeTx{lockErr: pgx.ErrNoRows}
+		if err := consumer.HandleExpeditionFundingRequested(t.Context(), fundingTx, newTestConsumerEnvelope(events.ExpeditionFundingRequestedEventType), events.ExpeditionFundingRequested{
+			Version: events.ExpeditionFundingVersion1, ExpeditionID: uuid.New().String(), UserID: validUserID, MaterialsInvested: 10,
+		}); !events.IsRetryable(err) {
+			t.Errorf("HandleExpeditionFundingRequested(ErrNoRows) IsRetryable = false, want true (err=%v)", err)
+		}
 	})
 
 	t.Run("invalid UUID, invalid outcome, and 23514 constraint violation remain non-retryable", func(t *testing.T) {
@@ -54,6 +61,13 @@ func TestShipConsumerErrorClassification(t *testing.T) {
 			Version: 1, UserID: validUserID, Outcome: "INVALID",
 		}); err == nil || events.IsRetryable(err) {
 			t.Errorf("HandleExpeditionCompleted(invalid outcome) = %v, want non-retryable error", err)
+		}
+
+		fundingTx := &fundingFakeTx{}
+		if err := consumer.HandleExpeditionFundingRequested(t.Context(), fundingTx, newTestConsumerEnvelope(events.ExpeditionFundingRequestedEventType), events.ExpeditionFundingRequested{
+			Version: events.ExpeditionFundingVersion1, ExpeditionID: "not-a-uuid", UserID: validUserID, MaterialsInvested: 10,
+		}); err == nil || events.IsRetryable(err) {
+			t.Errorf("HandleExpeditionFundingRequested(bad expedition_id) = %v, want non-retryable error", err)
 		}
 
 		txConstraint := &shipMutationTx{row: fakeRow{scanErr: &pgconn.PgError{Code: "23514", Message: "materials_balance >= 0"}}}

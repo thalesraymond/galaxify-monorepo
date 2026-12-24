@@ -19,10 +19,14 @@ type Querier interface {
 	CreateShip(ctx context.Context, arg CreateShipParams) error
 	CreateTestTable(ctx context.Context, name string) (TestTable, error)
 	DeductMaterials(ctx context.Context, arg DeductMaterialsParams) (Ship, error)
+	DeductMaterialsIfSufficient(ctx context.Context, arg DeductMaterialsIfSufficientParams) (Ship, error)
 	DeleteOldProcessedEvents(ctx context.Context) (int64, error)
 	DeleteTestTable(ctx context.Context, id int64) error
 	GetByUser(ctx context.Context, userID pgtype.UUID) (Ship, error)
+	GetByUserForUpdate(ctx context.Context, userID pgtype.UUID) (Ship, error)
+	GetFundingLedgerByExpedition(ctx context.Context, expeditionID pgtype.UUID) (ExpeditionFundingLedger, error)
 	GetTestTable(ctx context.Context, id int64) (TestTable, error)
+	InsertFundingLedger(ctx context.Context, arg InsertFundingLedgerParams) error
 	InsertOutbox(ctx context.Context, arg InsertOutboxParams) error
 	InsertProcessedEvent(ctx context.Context, eventID pgtype.UUID) (int64, error)
 	ListAllShips(ctx context.Context) ([]Ship, error)

@@ -46,6 +46,7 @@ type Manager interface {
 // *database.Queries satisfies it directly.
 type Store interface {
 	GetByUser(ctx context.Context, userID pgtype.UUID) (database.Ship, error)
+	GetByUserForUpdate(ctx context.Context, userID pgtype.UUID) (database.Ship, error)
 	Repair(ctx context.Context, params database.RepairParams) (database.Ship, error)
 	InsertOutbox(ctx context.Context, arg database.InsertOutboxParams) error
 }
@@ -86,7 +87,7 @@ func (m *manager) Repair(ctx context.Context, userID uuid.UUID) (State, error) {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	store := m.storeFactory(tx)
-	current, err := getShip(ctx, store, userID)
+	current, err := getShipForUpdate(ctx, store, userID)
 	if err != nil {
 		return State{}, err
 	}
@@ -100,6 +101,9 @@ func (m *manager) Repair(ctx context.Context, userID uuid.UUID) (State, error) {
 	materialsToUse, hullToRestore := m.repairAmounts(current)
 	updated, err := store.Repair(ctx, database.RepairParams{UserID: current.UserID, MaterialsBalance: materialsToUse, HullHealth: hullToRestore})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return State{}, ErrInsufficientMaterials
+		}
 		return State{}, fmt.Errorf("repair ship: %w", err)
 	}
 	state := stateFromDatabase(updated)
@@ -134,13 +138,25 @@ func (m *manager) Repair(ctx context.Context, userID uuid.UUID) (State, error) {
 }
 
 func getShip(ctx context.Context, store Store, userID uuid.UUID) (database.Ship, error) {
-	parsedUserID := pgtype.UUID{Bytes: userID, Valid: true}
-	current, err := store.GetByUser(ctx, parsedUserID)
+	return fetchShip(ctx, userID, store.GetByUser, "get ship")
+}
+
+func getShipForUpdate(ctx context.Context, store Store, userID uuid.UUID) (database.Ship, error) {
+	return fetchShip(ctx, userID, store.GetByUserForUpdate, "get ship for update")
+}
+
+func fetchShip(
+	ctx context.Context,
+	userID uuid.UUID,
+	load func(context.Context, pgtype.UUID) (database.Ship, error),
+	op string,
+) (database.Ship, error) {
+	current, err := load(ctx, pgtype.UUID{Bytes: userID, Valid: true})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return database.Ship{}, ErrNotFound
 		}
-		return database.Ship{}, fmt.Errorf("get ship: %w", err)
+		return database.Ship{}, fmt.Errorf("%s: %w", op, err)
 	}
 	return current, nil
 }
