@@ -196,7 +196,7 @@ type expeditionResponse struct {
 	UserID            string                    `json:"user_id"`
 	MaterialsInvested int32                     `json:"materials_invested"`
 	SuccessChance     float64                   `json:"success_chance"`
-	ResolveAt         string                    `json:"resolve_at"`
+	ResolveAt         *string                   `json:"resolve_at"`
 	Status            string                    `json:"status"`
 	CreatedAt         string                    `json:"created_at"`
 	ResolvedAt        *string                   `json:"resolved_at,omitempty"`
@@ -233,9 +233,12 @@ func expeditionToResponse(record expedition.Record) expeditionResponse {
 		UserID:            record.UserID.String(),
 		MaterialsInvested: record.MaterialsInvested,
 		SuccessChance:     record.SuccessChance,
-		ResolveAt:         record.ResolveAt.UTC().Format(time.RFC3339Nano),
 		Status:            record.Status,
 		CreatedAt:         record.CreatedAt.UTC().Format(time.RFC3339Nano),
+	}
+	if record.ResolveAt != nil {
+		resolveAt := record.ResolveAt.UTC().Format(time.RFC3339Nano)
+		response.ResolveAt = &resolveAt
 	}
 	if record.ResolvedAt != nil {
 		resolvedAt := record.ResolvedAt.UTC().Format(time.RFC3339Nano)

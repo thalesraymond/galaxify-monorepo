@@ -55,6 +55,12 @@ func TestOpenAPIConformance(t *testing.T) {
 
 	userID := uuid.New()
 	record := testExpeditionRecord(userID)
+	pendingRecord := record
+	pendingRecord.Status = expedition.StatusFundingPending
+	pendingRecord.ResolveAt = nil
+	rejectedRecord := record
+	rejectedRecord.Status = expedition.StatusFundingRejected
+	rejectedRecord.ResolveAt = nil
 	resultID := uuid.New()
 	withResult := record
 	withResult.Result = &expedition.Result{
@@ -88,6 +94,29 @@ func TestOpenAPIConformance(t *testing.T) {
 			name: "current expedition", method: http.MethodGet, target: "/expeditions/current",
 			configureManager: func(m *mockExpeditionManager) {
 				m.current = func(context.Context, uuid.UUID) (expedition.Record, error) { return record, nil }
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "current funding pending expedition", method: http.MethodGet, target: "/expeditions/current",
+			configureManager: func(m *mockExpeditionManager) {
+				m.current = func(context.Context, uuid.UUID) (expedition.Record, error) { return pendingRecord, nil }
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "get funding rejected expedition", method: http.MethodGet, target: "/expeditions/" + rejectedRecord.ID.String(),
+			configureManager: func(m *mockExpeditionManager) {
+				m.get = func(context.Context, uuid.UUID, uuid.UUID) (expedition.Record, error) { return rejectedRecord, nil }
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "list expeditions including funding states", method: http.MethodGet, target: "/expeditions",
+			configureManager: func(m *mockExpeditionManager) {
+				m.list = func(context.Context, uuid.UUID, expedition.ListFilter) ([]expedition.Record, error) {
+					return []expedition.Record{pendingRecord, rejectedRecord, withResult}, nil
+				}
 			},
 			wantStatus: http.StatusOK,
 		},
@@ -205,7 +234,7 @@ func TestOpenAPIConformance(t *testing.T) {
 			body: `{"materials_invested":10}`,
 			configureLauncher: func(l *launchManagerMock) {
 				l.launch = func(context.Context, uuid.UUID, expedition.LaunchInput) (expedition.Record, error) {
-					return record, nil
+					return pendingRecord, nil
 				}
 			},
 			wantStatus: http.StatusCreated,

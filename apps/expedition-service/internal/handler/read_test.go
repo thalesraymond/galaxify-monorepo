@@ -377,12 +377,20 @@ func assertQuoteBlocker(t *testing.T, response expeditionQuoteResponse, quote ex
 
 func testExpeditionRecord(userID uuid.UUID) expedition.Record {
 	createdAt := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
-	return expedition.Record{ID: uuid.New(), UserID: userID, MaterialsInvested: 10, SuccessChance: 0.5, ResolveAt: createdAt.Add(7 * 24 * time.Hour), Status: "IN_FLIGHT", CreatedAt: createdAt}
+	resolveAt := createdAt.Add(7 * 24 * time.Hour)
+	return expedition.Record{ID: uuid.New(), UserID: userID, MaterialsInvested: 10, SuccessChance: 0.5, ResolveAt: &resolveAt, Status: "IN_FLIGHT", CreatedAt: createdAt}
 }
 
 func assertExpeditionResponse(t *testing.T, response expeditionResponse, record expedition.Record) {
 	t.Helper()
-	if response.ID != record.ID.String() || response.UserID != record.UserID.String() || response.MaterialsInvested != record.MaterialsInvested || response.SuccessChance != record.SuccessChance || response.ResolveAt != record.ResolveAt.Format(time.RFC3339Nano) || response.Status != record.Status || response.CreatedAt != record.CreatedAt.Format(time.RFC3339Nano) {
+	var wantResolveAt *string
+	if record.ResolveAt != nil {
+		formatted := record.ResolveAt.UTC().Format(time.RFC3339Nano)
+		wantResolveAt = &formatted
+	}
+	resolveAtMatches := (response.ResolveAt == nil && wantResolveAt == nil) ||
+		(response.ResolveAt != nil && wantResolveAt != nil && *response.ResolveAt == *wantResolveAt)
+	if response.ID != record.ID.String() || response.UserID != record.UserID.String() || response.MaterialsInvested != record.MaterialsInvested || response.SuccessChance != record.SuccessChance || !resolveAtMatches || response.Status != record.Status || response.CreatedAt != record.CreatedAt.Format(time.RFC3339Nano) {
 		t.Errorf("response = %+v, want expedition %+v", response, record)
 	}
 }

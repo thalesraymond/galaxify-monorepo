@@ -26,7 +26,7 @@ const (
 	BlockerNone Blocker = ""
 	// BlockerInsufficientMaterials means the investment exceeds the balance.
 	BlockerInsufficientMaterials Blocker = "EXPEDITION_INSUFFICIENT_MATERIALS"
-	// BlockerAlreadyActive means an expedition is already IN_FLIGHT.
+	// BlockerAlreadyActive means an expedition is already FUNDING_PENDING or IN_FLIGHT.
 	BlockerAlreadyActive Blocker = "EXPEDITION_ALREADY_ACTIVE"
 	// BlockerCooldown means the last expedition resolved too recently.
 	BlockerCooldown Blocker = "EXPEDITION_COOLDOWN"
@@ -57,6 +57,13 @@ type launchEvaluation struct {
 	cooldownUntil        *time.Time
 }
 
+// CalculateSuccessChance computes the expedition success chance from materials
+// invested and hull health (0-100).
+func CalculateSuccessChance(materialsInvested, hullHealth int32) float64 {
+	normalizedInvestment := float64(materialsInvested) / (float64(materialsInvested) + materialsDenominator)
+	return normalizedInvestment * (float64(hullHealth) / 100)
+}
+
 // evaluateLaunch applies the launch eligibility rules in the same order launch
 // enforces them: insufficient materials, then active expedition, then cooldown.
 // It always computes the chance so an ineligible quote can still explain the
@@ -65,7 +72,7 @@ func evaluateLaunch(materialsInvested int32, ship database.UserShipStateCache, a
 	normalizedInvestment := float64(materialsInvested) / (float64(materialsInvested) + materialsDenominator)
 	evaluation := launchEvaluation{
 		normalizedInvestment: normalizedInvestment,
-		successChance:        normalizedInvestment * (float64(ship.HullHealth) / 100),
+		successChance:        CalculateSuccessChance(materialsInvested, ship.HullHealth),
 	}
 
 	switch {
@@ -105,8 +112,10 @@ func (m *manager) Quote(ctx context.Context, userID uuid.UUID, materialsInvested
 	var lastResolveAt *time.Time
 	switch last, err := m.store.GetLastResolveAt(ctx, pgUserID); {
 	case err == nil:
-		resolvedAt := last.Time
-		lastResolveAt = &resolvedAt
+		if last.Valid {
+			resolvedAt := last.Time
+			lastResolveAt = &resolvedAt
+		}
 	case errors.Is(err, pgx.ErrNoRows):
 	default:
 		return Quote{}, fmt.Errorf("get last expedition resolve time: %w", err)

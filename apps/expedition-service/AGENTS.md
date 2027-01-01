@@ -5,7 +5,7 @@
 ## Role
 
 - **Scope**: Owns Expedition quotes, launch validation (active expedition, cooldown, and cached materials balance against `user_ship_state_cache`; cached `hull_health` scales `success_chance`), expedition reads, and `expedition_results`. Config defaults live in [`.env.example`](.env.example); schema and sqlc queries live in [`sql/`](sql/).
-- **Events**: Consumes `user.created` and `ship.status_updated` (`user_ship_state_cache`); publishes `expedition.launched` via transactional `outbox`.
+- **Events**: Consumes `user.created`, `ship.status_updated` (`user_ship_state_cache`), `expedition.funding_confirmed`, and `expedition.funding_rejected`; publishes `expedition.funding_requested` via transactional `outbox`.
 - **Paired worker**: [`../../workers/expedition-worker`](../../workers/expedition-worker) shares `expedition_db` (its `sql/schema/schema.sql` mirrors [`sql/schema/`](sql/schema/)), resolves due `IN_FLIGHT` expeditions, records `expedition_results`, and stages/drains `expedition.completed`.
 
 ## Contextual Docs

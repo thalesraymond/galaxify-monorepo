@@ -2,17 +2,29 @@
 -- The authoritative migration files live in apps/expedition-service/sql/schema/.
 -- Only the tables used by the expedition worker are included here.
 
+-- Mirrors apps/expedition-service/sql/schema/003_expedition_domain.sql and
+-- 009_expedition_funding_lifecycle.sql.
 CREATE TABLE expeditions (
     id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id            UUID NOT NULL,
     materials_invested INTEGER NOT NULL CHECK (materials_invested > 0),
     success_chance     DOUBLE PRECISION NOT NULL CHECK (success_chance BETWEEN 0 AND 1),
-    resolve_at         TIMESTAMPTZ NOT NULL,
-    status             TEXT NOT NULL DEFAULT 'IN_FLIGHT'
-                       CHECK (status IN ('IN_FLIGHT', 'RESOLVED', 'FAILED')),
+    resolve_at         TIMESTAMPTZ,
+    status             TEXT NOT NULL DEFAULT 'FUNDING_PENDING'
+                       CHECK (status IN ('FUNDING_PENDING', 'FUNDING_REJECTED', 'IN_FLIGHT', 'RESOLVED', 'FAILED')),
     created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-    resolved_at        TIMESTAMPTZ
+    resolved_at        TIMESTAMPTZ,
+    CHECK (
+        (status IN ('IN_FLIGHT', 'RESOLVED', 'FAILED') AND resolve_at IS NOT NULL)
+        OR (status IN ('FUNDING_PENDING', 'FUNDING_REJECTED') AND resolve_at IS NULL)
+    )
 );
+
+CREATE INDEX expeditions_user_id_idx ON expeditions (user_id);
+CREATE UNIQUE INDEX expeditions_current_idx ON expeditions (user_id)
+    WHERE status IN ('FUNDING_PENDING', 'IN_FLIGHT');
+CREATE INDEX expeditions_resolve_at_idx ON expeditions (status, resolve_at)
+    WHERE status = 'IN_FLIGHT';
 
 CREATE TABLE expedition_results (
     id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
