@@ -28,6 +28,16 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
 
 ## Decisions
 
+- [Dead-letter inspection and targeted replay CLI (ADR-0009 addendum)](../adr/0009-dead-letter-and-alternate-exchanges.md) —
+  On 2027-01-01, #336 added `pkg/events/dlq.go` and the operator-only CLI
+  `workers/dlq-replay` (registered in `go.work` and `Makefile`, no HTTP admin
+  API) with read-only `inspect` default, `--dry-run=true` replay default,
+  explicit selectors (`--all --confirm <N>` count-checked before mutating),
+  dot-safe `x-origin-queue` → `x-death[0].queue` routing to `<service>.retry`
+  (falling back to `galaxify.events`), `x-retry-count` reset to `0`,
+  `x-replayed-at`/`x-replay-id` stamping, ack-after-confirmed-republish,
+  30-day (`720h`) retention guard, malformed skip/purge controls, and
+  allowlist-based PII redaction.
 - [Overlapping signing-key rotation (ADR-0020)](../adr/0020-overlapping-signing-key-rotation.md) —
   On 2026-12-21, #339 added the `//go:build integration` cross-service test
   suite in `apps/user-service/internal/handler/rotation_integration_test.go`

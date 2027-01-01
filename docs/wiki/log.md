@@ -417,3 +417,18 @@ unknown-`kid` requests returned `401 AUTH_UNKNOWN_KID` instead of `500
 AUTH_KEY_FETCH_FAILED` (unlike `SimpleJWKSCache`). Fixed `Keyring` to preserve
 `lastReloadErr` across cooldown and clear it on successful `Reload`, with unit
 and non-zero-cooldown integration regression tests.
+
+## [2027-01-01] implement | Safe dead-letter inspection and targeted replay (#336)
+
+Added `pkg/events/dlq.go` (+ `dlq_test.go`) and operator-only CLI module
+`workers/dlq-replay` (+ `main_test.go`, `dlq_integration_test.go`), registered
+in `go.work` and `Makefile`, complementing ADR-0009 Phase 1 Shovel replay.
+Enforces read-only `inspect` default (bounded `ch.Get(queue, false)` closing
+without `Ack`/`Nack`), `--dry-run=true` replay default requiring `--execute`
+plus an explicit selector (exact `--confirm <N>` match for `--all`), dot-safe
+`x-origin-queue` / `x-death[0].queue` target routing to `<service>.retry`
+(fallback `galaxify.events`), `x-retry-count` reset to `0`,
+`x-replayed-at`/`x-replay-id` stamping, ack-after-confirm, no mid-loop
+`Nack(false, true)`, 30-day (`720h`) retention guard, malformed skip/purge
+handling, and allowlist-based PII redaction. Updated ADR-0009 addendum and
+`docs/specs/cross-cutting.md`.
