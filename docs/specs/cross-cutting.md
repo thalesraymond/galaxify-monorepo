@@ -155,6 +155,18 @@ type FleetRewardGranted struct {
 
 ### Go API (`pkg/events`)
 
+### Schema validation (`pkg/events/schemas/`, #337)
+
+Event envelopes and versioned payloads are validated using **JSON Schema Draft 2020-12** compiled via `github.com/santhosh-tekuri/jsonschema/v6` (already in `pkg/go.mod` — no AsyncAPI toolchain or codegen). Schemas are embedded into `pkg/events` via `//go:embed schemas/*.json` with `"additionalProperties": false` and format assertions enabled (`uuid`, `date-time`, `email`):
+
+- `envelope.v1.json`: requires `event_id` (UUID), `event_type` (non-empty string), `occurred_at` (RFC3339 `date-time`), `version` (`const: 1`), and `payload` (object).
+- Versioned payload schemas (`<event_type>.v<N>.json`):
+  - `user.created.v1.json`, `user.deleted.v1.json`, `daily.completed.v1.json`, `daily.missed.v1.json`, `expedition.launched.v1.json`, `expedition.completed.v1.json`
+  - `ship.status_updated.v1.json` (legacy, acknowledged as a no-op per ADR-0015) and `ship.status_updated.v2.json` (requires positive `int64` `revision` `1..9223372036854775807`)
+  - `expedition.funding_requested.v1.json`, `expedition.funding_confirmed.v1.json`, `expedition.funding_rejected.v1.json` (landed in #335)
+- Canonical valid and invalid envelope fixtures live under `pkg/events/testdata/fixtures/` and are exercised alongside `Publisher.Publish` contract-parity tests in `pkg/events/schema_test.go`.
+- Validation is opt-in via `events.WithSchemaValidation(events.DefaultSchemaValidator())` on `NewIdempotentHandler` (preserving synthetic unit-test payloads) and wired on all production consumers in `daily-service`, `ship-service`, and `expedition-service`. In the pre-transaction fast path it validates `envelope.v1.json`, asserts `env.EventType == eventType`, and validates `env.Payload` against `<event_type>.v<payload.version>.json` using strict base-10 integer version parsing. Violations return `events.NonRetryable(...)`, routing directly to `galaxify.dead_letters` on attempt 1 (ADR-0018).
+
 ```go
 // Publisher side — services that emit events.
 type PublisherChannel interface { /* subset of amqp091.Channel */ }

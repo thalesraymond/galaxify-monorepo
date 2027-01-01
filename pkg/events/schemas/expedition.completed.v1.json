@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://galaxify.local/schemas/expedition.completed.v1.json",
+  "title": "expedition.completed v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "user_id",
+    "expedition_id",
+    "outcome",
+    "materials_reward"
+  ],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "expedition_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": ["SUCCESS", "FAILURE"]
+    },
+    "materials_reward": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    }
+  }
+}
