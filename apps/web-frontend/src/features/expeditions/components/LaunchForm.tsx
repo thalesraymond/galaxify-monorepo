@@ -210,7 +210,9 @@ export function LaunchForm({ balance }: { balance: number | undefined }) {
       const expedition = await launchMutation.mutateAsync(investment)
       // Confirm the Expedition, then reconcile the Ship deduction (§3.4).
       setAnnouncement(
-        `Expedition launched. It resolves at ${formatAbsoluteTime(expedition.resolve_at)}.`,
+        expedition.resolve_at !== null
+          ? `Expedition launched. It resolves at ${formatAbsoluteTime(expedition.resolve_at)}.`
+          : 'Expedition launch requested. Awaiting funding confirmation.',
       )
     } catch (error: unknown) {
       if (isApiHttpError(error, 'EXPEDITION_ALREADY_ACTIVE')) {

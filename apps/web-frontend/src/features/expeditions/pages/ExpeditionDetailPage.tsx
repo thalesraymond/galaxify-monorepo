@@ -21,7 +21,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 /** Bounded poll while an in-flight Expedition is visible; stops once resolved. */
 function detailPollInterval(expedition: Expedition | undefined): number | false {
-  if (expedition?.status !== 'IN_FLIGHT') {
+  if (expedition?.status !== 'IN_FLIGHT' || expedition.resolve_at === null) {
     return false
   }
   return boundedResolvePollMs(expedition.resolve_at)
