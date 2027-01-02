@@ -160,6 +160,45 @@ export type DailyHistoryPage = {
 };
 
 /**
+ * Informational per-Daily streak summary computed on read from `daily_history`. Carries no material or hull effects.
+ */
+export type DailyStreak = {
+    daily_id: string;
+    /**
+     * Current Daily title for active Dailies, or latest archived title for deleted Dailies.
+     */
+    title: string;
+    is_deleted: boolean;
+    /**
+     * Current active streak length; always 0 for deleted Dailies.
+     */
+    current_streak: number;
+    /**
+     * Longest streak observed across the Daily's history.
+     */
+    best_streak: number;
+    /**
+     * True only when the Daily is active, `current_streak > 0`, and its latest resolved `daily_history` row is `SKIPPED`.
+     */
+    frozen_by_pause: boolean;
+    /**
+     * RFC3339 timestamp of the latest resolved occurrence, or null if none.
+     */
+    last_resolved_at: string | null;
+};
+
+/**
+ * One deterministically ordered page of per-Daily streaks.
+ */
+export type DailyStreaksPage = {
+    items: Array<DailyStreak>;
+    /**
+     * Opaque cursor for the next page; null on the final page.
+     */
+    next_cursor: string | null;
+};
+
+/**
  * Backend-owned reward and missed-hull-damage metadata for one tier.
  */
 export type DailyDifficulty = {
@@ -437,6 +476,66 @@ export type DailyHistoryResponses = {
 };
 
 export type DailyHistoryResponse = DailyHistoryResponses[keyof DailyHistoryResponses];
+
+export type DailyStreaksData = {
+    body?: never;
+    headers?: {
+        /**
+         * Optional correlation ID; a UUID v4 is generated when absent.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Whether to include deleted Dailies that have `best_streak > 0`. Defaults to `true`.
+         */
+        include_deleted?: boolean;
+        /**
+         * Opaque continuation token from a previous page's `next_cursor`.
+         */
+        cursor?: string;
+        /**
+         * Page size. Defaults to 20; values above 100 are rejected.
+         */
+        limit?: number;
+    };
+    url: '/dailies/streaks';
+};
+
+export type DailyStreaksErrors = {
+    /**
+     * Request is not authenticated. Codes: AUTH_MISSING_HEADER, AUTH_INVALID_TOKEN, AUTH_MISSING_KID, AUTH_UNKNOWN_KID.
+     */
+    401: ErrorResponse;
+    /**
+     * Request validation failed. `details.field_errors` is populated; the malformed-JSON field is `body`.
+     */
+    422: ErrorResponse;
+    /**
+     * Unexpected server error. Code INTERNAL_ERROR.
+     */
+    500: ErrorResponse;
+    /**
+     * Service-specific retryable not-ready error while the Player's Daily state provisions. Code DAILY_PLAYER_NOT_READY; retry after provisioning.
+     */
+    503: ErrorResponse;
+    /**
+     * Any error not covered by a more specific response.
+     */
+    default: ErrorResponse;
+};
+
+export type DailyStreaksError = DailyStreaksErrors[keyof DailyStreaksErrors];
+
+export type DailyStreaksResponses = {
+    /**
+     * One stable page of per-Daily streak facts.
+     */
+    200: DailyStreaksPage;
+};
+
+export type DailyStreaksResponse = DailyStreaksResponses[keyof DailyStreaksResponses];
 
 export type DailyDifficultiesData = {
     body?: never;

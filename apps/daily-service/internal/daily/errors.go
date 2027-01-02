@@ -23,6 +23,10 @@ var (
 	// to a field-scoped validation error without echoing the token's contents.
 	ErrInvalidHistoryCursor = errors.New("invalid daily history cursor")
 
+	// ErrInvalidStreakCursor indicates a streak continuation token that is
+	// malformed, tampered with, or no longer structurally recognisable.
+	ErrInvalidStreakCursor = errors.New("invalid daily streak cursor")
+
 	// ErrTitleTooLong indicates a Daily title exceeds MaxTitleLength.
 	ErrTitleTooLong = errors.New("daily title exceeds maximum length")
 

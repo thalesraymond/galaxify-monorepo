@@ -220,3 +220,47 @@ func assertDailyHistoryPaginationStatement(t *testing.T, statement string) {
 		t.Errorf("statement is missing the bounded page limit: %q", statement)
 	}
 }
+
+// TestDailyStreaksQueryContract pins the ListDailyStreaks SQL query seam to
+// ownership filtering, gap-and-islands computation over (due_date ASC,
+// archived_at ASC, id ASC), deterministic ordering, keyset pagination, and
+// bounded LIMIT without mutating daily_history.
+func TestDailyStreaksQueryContract(t *testing.T) {
+	userID := uuid.New()
+	cursorID := uuid.New()
+
+	db := &recordingDBTX{rows: emptyRows{}}
+	queries := New(db)
+
+	if _, err := queries.ListDailyStreaks(context.Background(), ListDailyStreaksParams{
+		UserID:              pgtype.UUID{Bytes: userID, Valid: true},
+		CursorDailyID:       pgtype.UUID{Bytes: cursorID, Valid: true},
+		CursorIsDeleted:     pgtype.Bool{Bool: false, Valid: true},
+		CursorCurrentStreak: pgtype.Int8{Int64: 5, Valid: true},
+		CursorBestStreak:    pgtype.Int8{Int64: 7, Valid: true},
+		PageSize:            21,
+		IncludeDeleted:      true,
+	}); err != nil {
+		t.Fatalf("ListDailyStreaks() error = %v", err)
+	}
+
+	if len(db.calls) != 1 {
+		t.Fatalf("database calls = %d, want 1", len(db.calls))
+	}
+	call := db.calls[0]
+	for _, want := range []string{
+		"WHERE h.user_id = $1",
+		"AND h.status IN ('COMPLETED', 'MISSED', 'SKIPPED')",
+		"ORDER BY h.due_date ASC, h.archived_at ASC, h.id ASC",
+		"COUNT(*) FILTER (WHERE status = 'COMPLETED')",
+		"ORDER BY is_deleted ASC, current_streak DESC, best_streak DESC, daily_id ASC",
+		"LIMIT $6::int",
+	} {
+		if !strings.Contains(call.statement, want) {
+			t.Errorf("ListDailyStreaks SQL missing %q:\n%s", want, call.statement)
+		}
+	}
+	if len(call.arguments) != 7 {
+		t.Fatalf("arguments = %d, want 7", len(call.arguments))
+	}
+}

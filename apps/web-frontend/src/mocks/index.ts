@@ -18,6 +18,7 @@ export {
   createDaily,
   createEstablishedDailies,
   createDailyHistory,
+  createDailyStreak,
   createResolvedDailyHistory,
   createDamagedShip,
   createHealthyShip,

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router'
 
 import { isApiHttpError } from '@/api/transport'
@@ -6,13 +6,14 @@ import { useApiTransport } from '@/shared/api/TransportContext'
 import { Button, ContentSurface, Skeleton, StatusBadge, UnavailableState } from '@/shared/ui'
 import { PageHeader } from '@/shared/ui/PageHeader'
 
-import { dailyQueryKey, getDaily, updateDaily } from '../api/dailyApi'
+import { dailyQueryKey, dailyStreaksRootKey, getDaily, updateDaily } from '../api/dailyApi'
 import { DailyForm, dailyRequestBody, type DailyFormValues } from '../components/DailyForm'
 import styles from './DailyFormPage.module.css'
 
 export function EditDailyPage() {
   const { dailyId } = useParams()
   const transport = useApiTransport()
+  const queryClient = useQueryClient()
   const dailyQuery = useQuery({
     queryKey: dailyQueryKey(dailyId ?? ''),
     queryFn: ({ signal }) => getDaily(transport, dailyId ?? '', signal),
@@ -113,7 +114,11 @@ export function EditDailyPage() {
           key={daily.id}
           mode="edit"
           submitLabel="Save changes"
-          onSubmit={(values) => updateDaily(transport, daily.id, dailyRequestBody(values))}
+          onSubmit={async (values) => {
+            const updated = await updateDaily(transport, daily.id, dailyRequestBody(values))
+            void queryClient.invalidateQueries({ queryKey: dailyStreaksRootKey })
+            return updated
+          }}
         />
       </ContentSurface>
     </div>

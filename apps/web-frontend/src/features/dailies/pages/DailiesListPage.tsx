@@ -1,8 +1,8 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 
-import type { Daily, DailyStatus } from '@/api/generated/daily/types.gen'
+import type { Daily, DailyStatus, DailyStreak } from '@/api/generated/daily/types.gen'
 import { isApiHttpError } from '@/api/transport'
 import { useApiTransport } from '@/shared/api/TransportContext'
 import {
@@ -19,7 +19,7 @@ import {
 } from '@/shared/ui'
 import { PageHeader } from '@/shared/ui/PageHeader'
 
-import type { DailyListFilters } from '../api/dailyApi'
+import { dailyStreaksQueryKey, listDailyStreaks, type DailyListFilters } from '../api/dailyApi'
 import { DailyRow } from '../components/DailyRow'
 import { useDailyManagement } from '../hooks/useDailyManagement'
 import { confirmShipBalance } from '../lib/dailyAwardObservation'
@@ -82,6 +82,22 @@ export function DailiesListPage() {
     // A saved Daily may not be in a recently viewed date's still-fresh cache.
     refetchOnMount: focusInfo === undefined ? true : 'always',
   })
+
+  // Active streaks are joined by daily_id onto DailyRow without coupling or
+  // blocking Daily listing/completion; errors and 503 degrade by omitting badges.
+  const activeStreaksFilters = useMemo(() => ({ include_deleted: false, limit: 100 }), [])
+  const streaksQuery = useQuery({
+    queryKey: dailyStreaksQueryKey(activeStreaksFilters),
+    queryFn: ({ signal }) => listDailyStreaks(transport, activeStreaksFilters, signal),
+    retry: false,
+  })
+  const streakByDailyId = useMemo(() => {
+    const map = new Map<string, DailyStreak>()
+    for (const streak of streaksQuery.data?.items ?? []) {
+      map.set(streak.daily_id, streak)
+    }
+    return map
+  }, [streaksQuery.data])
 
   // This page renders the Ship balance of every completed row, and a
   // completion captures its pre-command baseline from the confirmed Ship
@@ -165,6 +181,7 @@ export function DailiesListPage() {
       <DailyRow
         {...rowProps(daily)}
         isCurrent={currentRowId === daily.id}
+        streak={streakByDailyId.get(daily.id)}
         titleRef={captureTitleRef(daily.id)}
       />
     </li>

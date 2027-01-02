@@ -7,6 +7,7 @@ import { useApiTransport } from '@/shared/api/TransportContext'
 import {
   dailiesQueryKey,
   dailyQueryKey,
+  dailyStreaksRootKey,
   deleteDaily,
   difficultiesQueryKey,
   listDailies,
@@ -67,6 +68,7 @@ export function useDailyManagement(
       )
       queryClient.removeQueries({ queryKey: dailyQueryKey(id) })
       void queryClient.invalidateQueries({ queryKey: listKey })
+      void queryClient.invalidateQueries({ queryKey: dailyStreaksRootKey })
     },
     onError: (error) => {
       setDeleteError(requestFailureMessage(error, 'The Daily could not be deleted.'))

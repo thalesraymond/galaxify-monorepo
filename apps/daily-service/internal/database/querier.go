@@ -32,6 +32,12 @@ type Querier interface {
 	// `id` is the unique tie-breaker required by the continuation contract. The
 	// cursor nargs are all-or-nothing: when they are NULL the first page is read.
 	ListDailyHistory(ctx context.Context, arg ListDailyHistoryParams) ([]DailyHistory, error)
+	// Computes per-Daily current_streak, best_streak, frozen_by_pause, and
+	// last_resolved_at on read from daily_history in a single gap-and-islands pass.
+	// COMPLETED increments, SKIPPED is transparent, MISSED starts a new island, and
+	// PENDING is excluded. Deleted Dailies report current_streak = 0,
+	// frozen_by_pause = false, keep best_streak > 0, and omit best_streak = 0.
+	ListDailyStreaks(ctx context.Context, arg ListDailyStreaksParams) ([]ListDailyStreaksRow, error)
 	// Canonical tier order (EASY, MEDIUM, HARD) so the metadata endpoint is stable.
 	ListDifficultyRewards(ctx context.Context) ([]DifficultyReward, error)
 	ListPendingOutbox(ctx context.Context, limit int32) ([]Outbox, error)

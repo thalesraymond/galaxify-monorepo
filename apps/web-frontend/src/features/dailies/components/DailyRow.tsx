@@ -1,6 +1,6 @@
 import { Link } from 'react-router'
 
-import type { Daily } from '@/api/generated/daily/types.gen'
+import type { Daily, DailyStreak } from '@/api/generated/daily/types.gen'
 import { useDownstreamObservation } from '@/shared/reconciliation'
 import { Button, LiveRegion, StatusBadge } from '@/shared/ui'
 import { classNames } from '@/shared/ui/classNames'
@@ -20,6 +20,7 @@ import styles from './DailyRow.module.css'
 export function DailyRow({
   daily,
   difficultyMeta,
+  streak,
   isCurrent,
   titleRef,
   completing,
@@ -31,6 +32,7 @@ export function DailyRow({
 }: {
   daily: Daily
   difficultyMeta: DifficultyRewards | undefined
+  streak?: Pick<DailyStreak, 'current_streak' | 'frozen_by_pause'> | undefined
   isCurrent: boolean
   titleRef?: (element: HTMLHeadingElement | null) => void
   completing: boolean
@@ -73,6 +75,23 @@ export function DailyRow({
           >
             {daily.status === 'COMPLETED' ? 'Completed' : 'Pending'}
           </span>
+          {streak !== undefined && streak.current_streak > 0 ? (
+            <span
+              aria-label={
+                streak.frozen_by_pause
+                  ? `${streak.current_streak}-day streak, paused in Safe Orbit`
+                  : `${streak.current_streak}-day streak`
+              }
+              className={classNames(
+                styles.streakBadge,
+                streak.frozen_by_pause ? styles.streakPaused : undefined,
+              )}
+            >
+              {streak.frozen_by_pause
+                ? `${streak.current_streak}d streak (paused)`
+                : `${streak.current_streak}d streak`}
+            </span>
+          ) : null}
         </div>
         {daily.description !== '' ? (
           <p className={styles.description}>{daily.description}</p>

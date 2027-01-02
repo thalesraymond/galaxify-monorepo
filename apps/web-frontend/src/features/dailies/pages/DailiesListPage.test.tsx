@@ -10,7 +10,12 @@ import { routes } from '@/app/routes'
 import { SESSION_REFRESH_STORAGE_KEY } from '@/features/auth'
 import { createMockTestServer, onUnhandledMockRequest } from '@/mocks'
 import { ManualMockScheduler } from '@/mocks/clock'
-import { createHealthyShip, FIXED_DAILY_IDS, FIXED_MOCK_EPOCH_MS } from '@/mocks/fixtures'
+import {
+  createDailyStreak,
+  createHealthyShip,
+  FIXED_DAILY_IDS,
+  FIXED_MOCK_EPOCH_MS,
+} from '@/mocks/fixtures'
 import { renderAppAt } from '@/test/renderApp'
 
 const scheduler = new ManualMockScheduler(FIXED_MOCK_EPOCH_MS)
@@ -682,5 +687,70 @@ describe('/dailies Back/Forward reproducibility', () => {
     expect(
       screen.queryByRole('heading', { name: 'Hydrate the coolant loop' }),
     ).not.toBeInTheDocument()
+  })
+})
+
+describe('/dailies streak badges and graceful degradation', () => {
+  it('shows subtle informational streak badges when current_streak > 0 and omits 0-day badges', async () => {
+    server.server.use(
+      http.get('/api/daily/dailies/streaks', () =>
+        HttpResponse.json({
+          items: [
+            createDailyStreak(FIXED_DAILY_IDS.calibrate, {
+              title: 'Calibrate sensors',
+              current_streak: 5,
+              best_streak: 5,
+              frozen_by_pause: false,
+            }),
+            createDailyStreak(FIXED_DAILY_IDS.stretch, {
+              title: 'Stretch the solar sails',
+              current_streak: 3,
+              best_streak: 4,
+              frozen_by_pause: true,
+            }),
+            createDailyStreak(FIXED_DAILY_IDS.hydrate, {
+              title: 'Hydrate the coolant loop',
+              current_streak: 0,
+              best_streak: 2,
+              frozen_by_pause: false,
+            }),
+          ],
+          next_cursor: null,
+        }),
+      ),
+    )
+
+    await renderDailies()
+
+    const activeBadge = await screen.findByLabelText('5-day streak')
+    expect(activeBadge).toHaveTextContent('5d streak')
+
+    const pausedBadge = screen.getByLabelText('3-day streak, paused in Safe Orbit')
+    expect(pausedBadge).toHaveTextContent('3d streak (paused)')
+
+    // 0-day streak renders no clutter badge.
+    expect(screen.queryByText(/0d streak/i)).not.toBeInTheDocument()
+    // No economic bonus/multiplier copy.
+    expect(screen.queryByText(/multiplier|bonus/i)).not.toBeInTheDocument()
+  })
+
+  it('degrades gracefully when GET /dailies/streaks returns 503 or 500 without blocking Daily completion', async () => {
+    const user = userEvent.setup()
+    server.server.use(
+      http.get('/api/daily/dailies/streaks', () =>
+        HttpResponse.json(
+          { error: { code: 'DAILY_PLAYER_NOT_READY', message: 'Not ready' } },
+          { status: 503 },
+        ),
+      ),
+    )
+
+    await renderDailies()
+    expect(screen.getByRole('heading', { name: 'Calibrate sensors' })).toBeInTheDocument()
+    expect(screen.queryByText(/d streak/i)).not.toBeInTheDocument()
+
+    // Core Daily completion still succeeds cleanly with the exact difficulty reward (+10).
+    await user.click(screen.getByRole('button', { name: 'Complete Calibrate sensors' }))
+    expect(await screen.findByText('Completed · +10 materials')).toBeInTheDocument()
   })
 })

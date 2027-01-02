@@ -201,6 +201,93 @@ describe('mock backend and strict MSW handlers', () => {
     })
   })
 
+  it('computes Daily streaks on read, handles deletion and pagination, and rejects forged cursors', async () => {
+    await withMockServer({ scenario: 'established-player' }, async () => {
+      const session = await login()
+
+      // Initial history has Jan 14 COMPLETED and Jan 13 MISSED for Calibrate sensors -> current 1, best 1.
+      const initial = await fetch(`${BASE}/api/daily/dailies/streaks`, auth(session.access_token))
+      expect(initial.status).toBe(200)
+      const initialPage = (await readJson(initial)) as {
+        items: {
+          daily_id: string
+          is_deleted: boolean
+          current_streak: number
+          best_streak: number
+          frozen_by_pause: boolean
+        }[]
+        next_cursor: string | null
+      }
+      expect(initialPage.items).toHaveLength(1)
+      expect(initialPage.items[0]).toMatchObject({
+        daily_id: FIXED_DAILY_IDS.calibrate,
+        is_deleted: false,
+        current_streak: 1,
+        best_streak: 1,
+        frozen_by_pause: false,
+      })
+
+      // Completing Calibrate sensors increments current & best to 2 without changing rewards.
+      const completeRes = await fetch(
+        `${BASE}/api/daily/dailies/${FIXED_DAILY_IDS.calibrate}/complete`,
+        { method: 'POST', ...auth(session.access_token) },
+      )
+      expect(completeRes.status).toBe(200)
+      expect(
+        ((await readJson(completeRes)) as { awarded_materials: number }).awarded_materials,
+      ).toBe(10)
+
+      const afterComplete = await fetch(
+        `${BASE}/api/daily/dailies/streaks`,
+        auth(session.access_token),
+      )
+      const afterPage = (await readJson(afterComplete)) as {
+        items: { current_streak: number; best_streak: number }[]
+      }
+      expect(afterPage.items[0]).toMatchObject({ current_streak: 2, best_streak: 2 })
+
+      // Deleting Calibrate sensors sets current_streak: 0, is_deleted: true, and preserves best_streak: 2.
+      const delRes = await fetch(`${BASE}/api/daily/dailies/${FIXED_DAILY_IDS.calibrate}`, {
+        method: 'DELETE',
+        ...auth(session.access_token),
+      })
+      expect(delRes.status).toBe(204)
+
+      const withDeleted = await fetch(
+        `${BASE}/api/daily/dailies/streaks?include_deleted=true`,
+        auth(session.access_token),
+      )
+      const withDeletedPage = (await readJson(withDeleted)) as {
+        items: { is_deleted: boolean; current_streak: number; best_streak: number }[]
+      }
+      expect(withDeletedPage.items[0]).toMatchObject({
+        is_deleted: true,
+        current_streak: 0,
+        best_streak: 2,
+      })
+
+      const activeOnly = await fetch(
+        `${BASE}/api/daily/dailies/streaks?include_deleted=false`,
+        auth(session.access_token),
+      )
+      const activeOnlyPage = (await readJson(activeOnly)) as { items: unknown[] }
+      expect(activeOnlyPage.items).toHaveLength(0)
+
+      // Rejects forged cursor and invalid include_deleted with 422.
+      const forged = await fetch(
+        `${BASE}/api/daily/dailies/streaks?cursor=not-a-cursor`,
+        auth(session.access_token),
+      )
+      expect(forged.status).toBe(422)
+
+      const badBool = await fetch(
+        `${BASE}/api/daily/dailies/streaks?include_deleted=maybe`,
+        auth(session.access_token),
+      )
+      expect(badBool.status).toBe(422)
+    })
+  })
+
   it('echoes a caller request ID and fails unhandled /api/** requests loudly', async () => {
     await withMockServer({ scenario: 'established-player' }, async () => {
       const health = await fetch(`${BASE}/api/user/health`, {

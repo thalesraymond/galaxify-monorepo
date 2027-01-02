@@ -43,6 +43,7 @@ fields are out of scope.
 | `/dailies/new` | Dedicated Daily creation page. |
 | `/dailies/:dailyId/edit` | Dedicated Daily editing page. |
 | `/dailies/history` | Archived Daily outcomes. |
+| `/dailies/insights` | Informational per-Daily streaks (active and deleted Dailies' best streaks). |
 | `/ship` | Singleton Ship status and repair. |
 | `/expeditions` | Launch eligibility or current Expedition. |
 | `/expeditions/history` | Past Expeditions. |
@@ -51,8 +52,8 @@ fields are out of scope.
 | `*` | Contextual not-found state in the appropriate shell. |
 
 Primary navigation is always Dashboard, Dailies, Ship, Expeditions. Profile and
-Logout are secondary account-menu actions. Dailies owns Current/History local
-navigation; Expeditions owns Overview/History local navigation. There is no
+Logout are secondary account-menu actions. Dailies owns Current/History/Insights
+local navigation; Expeditions owns Overview/History local navigation. There is no
 read-only Daily detail route and no Ship history route.
 
 Unknown or inaccessible Daily edit IDs and Expedition detail IDs render a
@@ -336,6 +337,12 @@ history stays unchanged.
 Delete confirmation names the Daily and explains that recurrence is removed
 while history remains. Failure preserves the row and restores sensible focus.
 
+When an active Daily has `current_streak > 0`, its row displays a subtle
+informational streak badge (and notes when paused in Safe Orbit) joined from
+`GET /dailies/streaks` by `daily_id`. Streak badges carry no material bonus or
+multiplier copy; if the streak read fails or returns `503`, rows omit streak
+badges without blocking Daily listing or completion.
+
 ### 5.4 Daily History
 
 Use stable descending cursor pagination and explicit Load more. Group outcomes
@@ -343,6 +350,17 @@ by occurrence date in the Daily's preserved timezone. Show title, Completed or
 Missed, difficulty, due time, completion/miss time, and typed effects. Description
 is collapsed behind a labelled disclosure. Continuation failure leaves loaded
 groups visible and makes Retry local.
+
+### 5.4.1 Daily Insights (Streaks)
+
+`/dailies/insights` displays per-Daily informational streaks from
+`GET /dailies/streaks` using stable cursor pagination and explicit Load more.
+Active Dailies show current streak, best streak, and an accessible "Paused in
+Safe Orbit" indicator when `frozen_by_pause` is true. Deleted Dailies with a
+recorded best streak remain visible in a dedicated archived/deleted section with
+their best streak preserved and no active streak. Loading skeletons, empty
+state, `503 DAILY_PLAYER_NOT_READY` preparing state, and initial/continuation
+Retry recovery follow §3.2. Streaks never alter materials or hull penalties.
 
 ### 5.5 Ship
 

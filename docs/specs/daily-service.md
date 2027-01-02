@@ -41,6 +41,7 @@ Auth: Required (Bearer token via cross-cutting middleware).
 - `POST /dailies` — create a new recurring daily task with title, optional description, and difficulty. The frontend may send its detected IANA `time_zone` without prompting the Player; the backend assigns today's local deadline (23:59:59 in that zone, or UTC when omitted) and recurrence. Legacy clients may supply a local deadline (`due_local_date` + `due_local_time`) with an explicit IANA `time_zone`, or an RFC3339 `due_date`; supplying both is rejected. `title` is limited to 120 characters and `description` to 1000.
 - `GET /dailies` — list active dailies for the current cycle (filter by status and explicit RFC3339 `from`/`to` instants). The legacy `date`/`due_date` query parameters remain supported and are deprecated: they accept a `YYYY-MM-DD` day or an RFC3339 instant and select that UTC calendar day.
 - `GET /dailies/history` — list past execution history from `daily_history` (ordered by `due_date DESC`), with optional `status` filter (`COMPLETED`, `MISSED`, `SKIPPED`)
+- `GET /dailies/streaks` — compute per-Daily `current_streak`, `best_streak`, `frozen_by_pause`, and `last_resolved_at` on read from `daily_history` (`include_deleted` defaulting to `true`, bounded `limit` `1..100` defaulting to `20`, opaque HMAC-signed `cursor`) without modifying `GET /dailies` or `GET /dailies/{id}`
 - `GET /safe-orbit` — return `{ active, interval }` for the authenticated Player (`{ active: false, interval: null }` when no interval is active or unprovisioned)
 - `POST /safe-orbit` — activate an account-wide Safe Orbit interval starting at server `now()` with optional `ends_at` (`>= now() + 1h`); returns `201 Created`, `409 SAFE_ORBIT_ALREADY_ACTIVE`, `422 VALIDATION_FAILED`, or `503 DAILY_PLAYER_NOT_READY`
 - `POST /safe-orbit/exit` — exit the active Safe Orbit interval at server `now()`; returns `200 OK`, `404 SAFE_ORBIT_NOT_ACTIVE`, `409 SAFE_ORBIT_MIN_DURATION`, or `503 DAILY_PLAYER_NOT_READY`
@@ -50,7 +51,7 @@ Auth: Required (Bearer token via cross-cutting middleware).
 - `DELETE /dailies/{id}` — delete active recurring daily (permitted even if COMPLETED today; preserves past `daily_history`)
 - `POST /dailies/{id}/complete` — marks COMPLETED for today, inserts into `daily_history`, publishes `daily.completed` exactly once (via outbox), and returns the completed Daily plus its `awarded_materials` typed effect. Repeating the completion returns `409 DAILY_ALREADY_COMPLETED` without awarding materials again.
 
-While the Player's Daily state is unprovisioned, `POST /dailies`, `GET /dailies`, `GET /dailies/history`, `GET /dailies/{id}`, `POST /dailies/{id}/complete`, `POST /safe-orbit`, and `POST /safe-orbit/exit` return `503 DAILY_PLAYER_NOT_READY`. (`GET /safe-orbit` always returns `200 OK` with `{ "active": false, "interval": null }` when no interval is active or provisioned.)
+While the Player's Daily state is unprovisioned, `POST /dailies`, `GET /dailies`, `GET /dailies/history`, `GET /dailies/streaks`, `GET /dailies/{id}`, `POST /dailies/{id}/complete`, `POST /safe-orbit`, and `POST /safe-orbit/exit` return `503 DAILY_PLAYER_NOT_READY`. (`GET /safe-orbit` always returns `200 OK` with `{ "active": false, "interval": null }` when no interval is active or provisioned.)
 
 Errors return standard cross-cutting envelope format (e.g., codes like `DAILY_NOT_FOUND`, `DAILY_ALREADY_COMPLETED`, `DAILY_PLAYER_NOT_READY`).
 
@@ -102,7 +103,7 @@ shared `pkg/events.OutboxDrainer` (see cross-cutting §6 and ADR-0004).
 
 ## Safe Orbit, Streaks, and Consistency
 
-**Status:** Safe Orbit interval persistence, HTTP API (`GET /safe-orbit`, `POST /safe-orbit`, `POST /safe-orbit/exit`), `DailyHistory.status = 'SKIPPED'`, optional `GET /dailies/history?status=`, and `workers/daily-cron` occurrence-time suspension are **implemented** by [#341](https://github.com/thalesraymond/galaxify-monorepo/issues/341). Read-time streaks/consistency (`#350`) and frontend UI (`#351`) remain approved contracts not yet implemented. Source: [#329](https://github.com/thalesraymond/galaxify-monorepo/issues/329) and [ADR-0022](../adr/0022-safe-orbit-streaks-and-consistency.md).
+**Status:** Safe Orbit interval persistence, HTTP API (`GET /safe-orbit`, `POST /safe-orbit`, `POST /safe-orbit/exit`), `DailyHistory.status = 'SKIPPED'`, optional `GET /dailies/history?status=`, and `workers/daily-cron` occurrence-time suspension are **implemented** by [#341](https://github.com/thalesraymond/galaxify-monorepo/issues/341). Read-time per-Daily streaks (`GET /dailies/streaks`) and streak UI (`/dailies/insights` Streaks section and `DailyRow` streak badges) are **implemented** by [#351](https://github.com/thalesraymond/galaxify-monorepo/issues/351). Consistency summaries (`#350`) remain tracked separately. Source: [#329](https://github.com/thalesraymond/galaxify-monorepo/issues/329) and [ADR-0022](../adr/0022-safe-orbit-streaks-and-consistency.md).
 
 ### 1. Safe Orbit (Account-Wide Pause)
 
@@ -135,7 +136,8 @@ shared `pkg/events.OutboxDrainer` (see cross-cutting §6 and ADR-0004).
   - `COMPLETED` increments the current streak by `1` and continues.
   - `SKIPPED` is transparent (freezes the streak: neither increments nor breaks) and continues.
   - `MISSED` terminates the streak (resets current streak to `0` if latest, or stops the backward count).
-- **Deleted Dailies:** A deleted Daily has no active current streak and produces no new occurrences, while its `best_streak` remains viewable from `daily_history`.
+- **Deleted Dailies & Pause Indicator:** A deleted Daily produces no new occurrences, reports `is_deleted: true`, `current_streak: 0`, `frozen_by_pause: false`, and its `title` from the latest `daily_history` row; deleted Dailies with `best_streak > 0` remain viewable (controlled by `include_deleted`, defaulting to `true`), while deleted Dailies with `best_streak == 0` are omitted from `GET /dailies/streaks` without rewriting `daily_history`. For active Dailies, `frozen_by_pause` is `true` only when `current_streak > 0` and the latest resolved `daily_history` row is `SKIPPED`.
+- **Deterministic Ordering & Pagination:** `GET /dailies/streaks` computes streaks in a single SQL gap-and-islands pass ordered by `(is_deleted ASC, current_streak DESC, best_streak DESC, daily_id ASC)` with opaque HMAC-signed keyset pagination (`limit` default `20`, max `100`). `GET /dailies` and `GET /dailies/{id}` remain unchanged.
 
 ### 4. Consistency Calculation Rules
 

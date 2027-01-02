@@ -84,3 +84,109 @@ WHERE user_id = $1
   )
 ORDER BY due_date DESC, archived_at DESC, id DESC
 LIMIT sqlc.arg('page_size')::int;
+
+-- name: ListDailyStreaks :many
+-- Computes per-Daily current_streak, best_streak, frozen_by_pause, and
+-- last_resolved_at on read from daily_history in a single gap-and-islands pass.
+-- COMPLETED increments, SKIPPED is transparent, MISSED starts a new island, and
+-- PENDING is excluded. Deleted Dailies report current_streak = 0,
+-- frozen_by_pause = false, keep best_streak > 0, and omit best_streak = 0.
+WITH ordered_history AS (
+    SELECT
+        h.daily_id,
+        h.title,
+        h.status,
+        h.due_date,
+        h.archived_at,
+        h.id,
+        COALESCE(h.completed_at, h.missed_at, h.archived_at) AS resolved_at,
+        SUM(CASE WHEN h.status = 'MISSED' THEN 1 ELSE 0 END) OVER (
+            PARTITION BY h.daily_id
+            ORDER BY h.due_date ASC, h.archived_at ASC, h.id ASC
+            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS island_id,
+        ROW_NUMBER() OVER (
+            PARTITION BY h.daily_id
+            ORDER BY h.due_date DESC, h.archived_at DESC, h.id DESC
+        ) AS rev_rn
+    FROM daily_history h
+    WHERE h.user_id = $1
+      AND h.status IN ('COMPLETED', 'MISSED', 'SKIPPED')
+),
+islands AS (
+    SELECT
+        daily_id,
+        island_id,
+        COUNT(*) FILTER (WHERE status = 'COMPLETED')::bigint AS island_len
+    FROM ordered_history
+    GROUP BY daily_id, island_id
+),
+per_daily_stats AS (
+    SELECT
+        daily_id,
+        MAX(island_len)::bigint AS best_streak,
+        MAX(island_id) AS latest_island_id
+    FROM islands
+    GROUP BY daily_id
+),
+latest_rows AS (
+    SELECT
+        daily_id,
+        title AS latest_title,
+        status AS latest_status,
+        resolved_at AS last_resolved_at
+    FROM ordered_history
+    WHERE rev_rn = 1
+),
+computed AS (
+    SELECT
+        s.daily_id,
+        COALESCE(d.title, l.latest_title)::text AS title,
+        (d.id IS NULL)::boolean AS is_deleted,
+        (CASE WHEN d.id IS NULL THEN 0 ELSE li.island_len END)::int AS current_streak,
+        s.best_streak::int AS best_streak,
+        (
+            d.id IS NOT NULL
+            AND li.island_len > 0
+            AND l.latest_status = 'SKIPPED'
+        )::boolean AS frozen_by_pause,
+        l.last_resolved_at::timestamptz AS last_resolved_at
+    FROM per_daily_stats s
+    JOIN islands li
+      ON li.daily_id = s.daily_id
+     AND li.island_id = s.latest_island_id
+    JOIN latest_rows l
+      ON l.daily_id = s.daily_id
+    LEFT JOIN dailies d
+      ON d.id = s.daily_id
+     AND d.user_id = $1
+    WHERE (
+        d.id IS NOT NULL
+        OR (sqlc.arg('include_deleted')::boolean AND s.best_streak > 0)
+    )
+)
+SELECT
+    daily_id,
+    title,
+    is_deleted,
+    current_streak,
+    best_streak,
+    frozen_by_pause,
+    last_resolved_at
+FROM computed
+WHERE (
+    sqlc.narg('cursor_daily_id')::uuid IS NULL
+    OR (
+        is_deleted,
+        -(current_streak::bigint),
+        -(best_streak::bigint),
+        daily_id
+    ) > (
+        sqlc.narg('cursor_is_deleted')::boolean,
+        -(sqlc.narg('cursor_current_streak')::bigint),
+        -(sqlc.narg('cursor_best_streak')::bigint),
+        sqlc.narg('cursor_daily_id')::uuid
+    )
+)
+ORDER BY is_deleted ASC, current_streak DESC, best_streak DESC, daily_id ASC
+LIMIT sqlc.arg('page_size')::int;

@@ -6,6 +6,7 @@ import {
   zDailyGetResponse,
   zDailyHistoryResponse,
   zDailyListResponse,
+  zDailyStreaksResponse,
   zDailyUpdateResponse,
 } from '@/api/generated/daily/zod.gen'
 import type {
@@ -14,6 +15,7 @@ import type {
   DailyDifficulty,
   DailyHistoryPage,
   DailyStatus,
+  DailyStreaksPage,
   Difficulty,
 } from '@/api/generated/daily/types.gen'
 import type { ApiQuery, ApiTransport } from '@/api/transport'
@@ -55,6 +57,13 @@ export type DailyHistoryFilters = {
   readonly limit?: number
 }
 
+/** Query filters for per-Daily streaks computed on read. */
+export type DailyStreaksFilters = {
+  readonly include_deleted?: boolean
+  readonly cursor?: string
+  readonly limit?: number
+}
+
 export const dailiesQueryKey = (filters: ApiQuery = {}) => ['dailies', filters] as const
 
 export const dailyQueryKey = (id: string) => ['dailies', 'daily', id] as const
@@ -64,6 +73,11 @@ export const dailyHistoryQueryKey = (cursor?: string) =>
   cursor === undefined
     ? (['dailies', 'history'] as const)
     : (['dailies', 'history', cursor] as const)
+
+export const dailyStreaksRootKey = ['dailies', 'streaks'] as const
+
+export const dailyStreaksQueryKey = (filters: DailyStreaksFilters = {}) =>
+  [...dailyStreaksRootKey, filters] as const
 
 export const difficultiesQueryKey = ['dailies', 'difficulties'] as const
 
@@ -189,6 +203,30 @@ export function listDifficulties(
     service: 'daily',
     path: '/dailies/difficulties',
     response: zDailyDifficultiesResponse,
+    signal,
+  })
+}
+
+export function listDailyStreaks(
+  transport: ApiTransport,
+  filters: DailyStreaksFilters = {},
+  signal?: AbortSignal,
+): Promise<DailyStreaksPage> {
+  const query: MutableApiQuery = {}
+  if (filters.include_deleted !== undefined) {
+    query.include_deleted = filters.include_deleted
+  }
+  if (filters.cursor !== undefined) {
+    query.cursor = filters.cursor
+  }
+  if (filters.limit !== undefined) {
+    query.limit = filters.limit
+  }
+  return transport.request({
+    service: 'daily',
+    path: '/dailies/streaks',
+    query,
+    response: zDailyStreaksResponse,
     signal,
   })
 }

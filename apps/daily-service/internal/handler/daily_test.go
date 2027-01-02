@@ -29,6 +29,7 @@ type mockDailyManager struct {
 	delete       func(ctx context.Context, userID, id uuid.UUID) error
 	complete     func(ctx context.Context, userID, id uuid.UUID) (daily.Completion, error)
 	listHistory  func(ctx context.Context, userID uuid.UUID, query daily.HistoryQuery) (daily.HistoryPage, error)
+	listStreaks  func(ctx context.Context, userID uuid.UUID, query daily.StreaksQuery) (daily.StreaksPage, error)
 	difficulties func(ctx context.Context) ([]daily.DifficultyMetadata, error)
 }
 
@@ -58,6 +59,13 @@ func (m *mockDailyManager) ListHistory(ctx context.Context, userID uuid.UUID, qu
 		return m.listHistory(ctx, userID, query)
 	}
 	return daily.HistoryPage{}, errors.New("unexpected ListHistory call")
+}
+
+func (m *mockDailyManager) ListStreaks(ctx context.Context, userID uuid.UUID, query daily.StreaksQuery) (daily.StreaksPage, error) {
+	if m.listStreaks != nil {
+		return m.listStreaks(ctx, userID, query)
+	}
+	return daily.StreaksPage{}, errors.New("unexpected ListStreaks call")
 }
 
 func (m *mockDailyManager) Update(ctx context.Context, userID, id uuid.UUID, input daily.UpdateInput) (daily.Daily, error) {
@@ -1611,6 +1619,162 @@ func TestListDailyHistory(t *testing.T) {
 
 			if tt.assertResponse != nil {
 				var resp testDailyHistoryPageResponse
+				sharedhttptest.DecodeBody(t, rec, &resp)
+				tt.assertResponse(t, resp)
+			}
+		})
+	}
+}
+
+func TestListDailyStreaks(t *testing.T) {
+	userID := uuid.New()
+	dailyID := uuid.New()
+	resolvedAt := time.Date(2026, 9, 15, 10, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name           string
+		path           string
+		setupManager   func(m *mockDailyManager)
+		wantStatus     int
+		wantFieldError map[string]string
+		wantErrorCode  string
+		assertResponse func(t *testing.T, resp dailyStreaksPageResponse)
+	}{
+		{
+			name: "defaults include_deleted to true and returns page",
+			path: "/dailies/streaks",
+			setupManager: func(m *mockDailyManager) {
+				m.listStreaks = func(_ context.Context, uID uuid.UUID, query daily.StreaksQuery) (daily.StreaksPage, error) {
+					if uID != userID {
+						t.Errorf("user_id = %v, want %v", uID, userID)
+					}
+					if !query.IncludeDeleted || query.Limit != 0 || query.Cursor != "" {
+						t.Errorf("query = %+v, want IncludeDeleted=true Limit=0 Cursor=''", query)
+					}
+					return daily.StreaksPage{
+						Items: []daily.DailyStreak{{
+							DailyID:        dailyID,
+							Title:          "Calibrate sensors",
+							IsDeleted:      false,
+							CurrentStreak:  5,
+							BestStreak:     9,
+							FrozenByPause:  true,
+							LastResolvedAt: &resolvedAt,
+						}},
+						NextCursor: "cursor-next",
+					}, nil
+				}
+			},
+			wantStatus: http.StatusOK,
+			assertResponse: func(t *testing.T, resp dailyStreaksPageResponse) {
+				if len(resp.Items) != 1 || resp.NextCursor == nil || *resp.NextCursor != "cursor-next" {
+					t.Fatalf("resp = %+v, want 1 item and next_cursor", resp)
+				}
+				got := resp.Items[0]
+				if got.DailyID != dailyID.String() || got.CurrentStreak != 5 || got.BestStreak != 9 || !got.FrozenByPause || got.LastResolvedAt == nil || *got.LastResolvedAt != "2026-09-15T10:00:00Z" {
+					t.Fatalf("item = %+v", got)
+				}
+			},
+		},
+		{
+			name: "forwards include_deleted=false, limit, and cursor",
+			path: "/dailies/streaks?include_deleted=false&limit=10&cursor=tok",
+			setupManager: func(m *mockDailyManager) {
+				m.listStreaks = func(_ context.Context, _ uuid.UUID, query daily.StreaksQuery) (daily.StreaksPage, error) {
+					if query.IncludeDeleted || query.Limit != 10 || query.Cursor != "tok" {
+						t.Errorf("query = %+v, want IncludeDeleted=false Limit=10 Cursor=tok", query)
+					}
+					return daily.StreaksPage{Items: []daily.DailyStreak{}}, nil
+				}
+			},
+			wantStatus: http.StatusOK,
+			assertResponse: func(t *testing.T, resp dailyStreaksPageResponse) {
+				if len(resp.Items) != 0 || resp.NextCursor != nil {
+					t.Fatalf("resp = %+v, want empty final page", resp)
+				}
+			},
+		},
+		{
+			name:           "invalid include_deleted returns 422",
+			path:           "/dailies/streaks?include_deleted=maybe",
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"include_deleted": "must be a boolean (true or false)"},
+		},
+		{
+			name:           "non-positive limit returns 422",
+			path:           "/dailies/streaks?limit=0",
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"limit": "must be a positive integer"},
+		},
+		{
+			name:           "excessive limit returns 422",
+			path:           "/dailies/streaks?limit=101",
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"limit": "must be at most 100"},
+		},
+		{
+			name: "invalid cursor returns 422",
+			path: "/dailies/streaks?cursor=tampered",
+			setupManager: func(m *mockDailyManager) {
+				m.listStreaks = func(context.Context, uuid.UUID, daily.StreaksQuery) (daily.StreaksPage, error) {
+					return daily.StreaksPage{}, daily.ErrInvalidStreakCursor
+				}
+			},
+			wantStatus:     http.StatusUnprocessableEntity,
+			wantFieldError: map[string]string{"cursor": "is invalid or expired"},
+		},
+		{
+			name: "player not ready returns 503",
+			path: "/dailies/streaks",
+			setupManager: func(m *mockDailyManager) {
+				m.listStreaks = func(context.Context, uuid.UUID, daily.StreaksQuery) (daily.StreaksPage, error) {
+					return daily.StreaksPage{}, daily.ErrPlayerNotReady
+				}
+			},
+			wantStatus:    http.StatusServiceUnavailable,
+			wantErrorCode: "DAILY_PLAYER_NOT_READY",
+		},
+		{
+			name: "internal error returns 500",
+			path: "/dailies/streaks",
+			setupManager: func(m *mockDailyManager) {
+				m.listStreaks = func(context.Context, uuid.UUID, daily.StreaksQuery) (daily.StreaksPage, error) {
+					return daily.StreaksPage{}, errors.New("db down")
+				}
+			},
+			wantStatus:    http.StatusInternalServerError,
+			wantErrorCode: "INTERNAL_ERROR",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr := &mockDailyManager{}
+			if tt.setupManager != nil {
+				tt.setupManager(mgr)
+			}
+
+			router, signer := newTestDailyRouter(t, mgr)
+			rec := httptest.NewRecorder()
+			req := sharedhttptest.NewRequest(t, http.MethodGet, tt.path, "")
+			req.Header.Set("Authorization", "Bearer "+signer.Token(userID.String()))
+
+			router.ServeHTTP(rec, req)
+
+			sharedhttptest.WantStatus(t, rec, tt.wantStatus)
+
+			if tt.wantFieldError != nil {
+				for field, wantMessage := range tt.wantFieldError {
+					sharedhttptest.WantFieldError(t, rec, field, wantMessage)
+				}
+				return
+			}
+			if tt.wantErrorCode != "" {
+				sharedhttptest.WantErrorCode(t, rec, tt.wantErrorCode)
+				return
+			}
+			if tt.assertResponse != nil {
+				var resp dailyStreaksPageResponse
 				sharedhttptest.DecodeBody(t, rec, &resp)
 				tt.assertResponse(t, resp)
 			}

@@ -98,6 +98,14 @@ export const routes: RouteObject[] = [
             ),
           },
           {
+            path: '/dailies/insights',
+            element: lazyRoute(() =>
+              import('@/features/dailies').then((module) => ({
+                default: module.DailyInsightsPage,
+              })),
+            ),
+          },
+          {
             path: '/ship',
             element: lazyRoute(() =>
               import('./pages/ShipPage').then((module) => ({ default: module.ShipPage })),

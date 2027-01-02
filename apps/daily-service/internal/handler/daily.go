@@ -27,6 +27,7 @@ type dailyManager interface {
 	Get(ctx context.Context, userID, id uuid.UUID) (daily.Daily, error)
 	List(ctx context.Context, userID uuid.UUID, filter daily.ListFilter) ([]daily.Daily, error)
 	ListHistory(ctx context.Context, userID uuid.UUID, query daily.HistoryQuery) (daily.HistoryPage, error)
+	ListStreaks(ctx context.Context, userID uuid.UUID, query daily.StreaksQuery) (daily.StreaksPage, error)
 	Update(ctx context.Context, userID, id uuid.UUID, input daily.UpdateInput) (daily.Daily, error)
 	Delete(ctx context.Context, userID, id uuid.UUID) error
 	Complete(ctx context.Context, userID, id uuid.UUID) (daily.Completion, error)
@@ -54,6 +55,7 @@ func (h *DailyHandler) RegisterDailyRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /dailies", h.authHandshake.RequireAuth(h.CreateDaily))
 	mux.Handle("GET /dailies", h.authHandshake.RequireAuth(h.ListDailies))
 	mux.Handle("GET /dailies/history", h.authHandshake.RequireAuth(h.ListDailyHistory))
+	mux.Handle("GET /dailies/streaks", h.authHandshake.RequireAuth(h.ListDailyStreaks))
 	mux.Handle("GET /dailies/difficulties", h.authHandshake.RequireAuth(h.ListDifficulties))
 	mux.Handle("GET /dailies/{id}", h.authHandshake.RequireAuth(h.GetDaily))
 	mux.Handle("PATCH /dailies/{id}", h.authHandshake.RequireAuth(h.UpdateDaily))
@@ -100,6 +102,23 @@ type dailyHistoryResponse struct {
 type dailyHistoryPageResponse struct {
 	Items      []dailyHistoryResponse `json:"items"`
 	NextCursor *string                `json:"next_cursor"`
+}
+
+// dailyStreakResponse is the on-the-wire shape for one per-Daily streak.
+type dailyStreakResponse struct {
+	DailyID        string  `json:"daily_id"`
+	Title          string  `json:"title"`
+	IsDeleted      bool    `json:"is_deleted"`
+	CurrentStreak  int     `json:"current_streak"`
+	BestStreak     int     `json:"best_streak"`
+	FrozenByPause  bool    `json:"frozen_by_pause"`
+	LastResolvedAt *string `json:"last_resolved_at"`
+}
+
+// dailyStreaksPageResponse is the on-the-wire shape for one streaks page.
+type dailyStreaksPageResponse struct {
+	Items      []dailyStreakResponse `json:"items"`
+	NextCursor *string               `json:"next_cursor"`
 }
 
 // dailyDifficultyResponse is the on-the-wire shape for one difficulty's
@@ -356,6 +375,71 @@ func (h *DailyHandler) ListDailyHistory(w http.ResponseWriter, r *http.Request, 
 	resp := dailyHistoryPageResponse{Items: make([]dailyHistoryResponse, 0, len(page.Items))}
 	for _, item := range page.Items {
 		resp.Items = append(resp.Items, dailyHistoryToResponse(item))
+	}
+	if page.NextCursor != "" {
+		cursor := page.NextCursor
+		resp.NextCursor = &cursor
+	}
+
+	sharedhttp.WriteJSON(w, http.StatusOK, resp)
+}
+
+// ListDailyStreaks returns one deterministically ordered page of per-Daily
+// streaks computed on read from daily_history.
+func (h *DailyHandler) ListDailyStreaks(w http.ResponseWriter, r *http.Request, userID string) {
+	userUUID, ok := h.parseUserID(w, userID)
+	if !ok {
+		return
+	}
+
+	q := r.URL.Query()
+	query := daily.StreaksQuery{
+		IncludeDeleted: true,
+		Cursor:         q.Get("cursor"),
+	}
+	if rawIncludeDeleted := q.Get("include_deleted"); rawIncludeDeleted != "" {
+		switch rawIncludeDeleted {
+		case "true":
+			query.IncludeDeleted = true
+		case "false":
+			query.IncludeDeleted = false
+		default:
+			sharedhttp.WriteValidationError(w, map[string]string{"include_deleted": "must be a boolean (true or false)"})
+			return
+		}
+	}
+	if rawLimit := q.Get("limit"); rawLimit != "" {
+		limit, err := strconv.ParseInt(rawLimit, 10, 32)
+		if err != nil || limit < 1 {
+			sharedhttp.WriteValidationError(w, map[string]string{"limit": "must be a positive integer"})
+			return
+		}
+		if limit > int64(daily.MaxHistoryPageSize) {
+			sharedhttp.WriteValidationError(w, map[string]string{
+				"limit": fmt.Sprintf("must be at most %d", daily.MaxHistoryPageSize),
+			})
+			return
+		}
+		query.Limit = int(limit)
+	}
+
+	page, err := h.manager.ListStreaks(r.Context(), userUUID, query)
+	if err != nil {
+		if errors.Is(err, daily.ErrInvalidStreakCursor) {
+			sharedhttp.WriteValidationError(w, map[string]string{"cursor": "is invalid or expired"})
+			return
+		}
+		if errors.Is(err, daily.ErrPlayerNotReady) {
+			writePlayerNotReady(w)
+			return
+		}
+		sharedhttp.WriteInternal(w, r, err, h.logger)
+		return
+	}
+
+	resp := dailyStreaksPageResponse{Items: make([]dailyStreakResponse, 0, len(page.Items))}
+	for _, item := range page.Items {
+		resp.Items = append(resp.Items, dailyStreakToResponse(item))
 	}
 	if page.NextCursor != "" {
 		cursor := page.NextCursor
@@ -784,6 +868,18 @@ func dailyHistoryToResponse(item daily.DailyHistory) dailyHistoryResponse {
 		CompletedAt:  formatOptionalTime(item.CompletedAt),
 		MissedAt:     formatOptionalTime(item.MissedAt),
 		ArchivedAt:   formatTime(item.ArchivedAt),
+	}
+}
+
+func dailyStreakToResponse(item daily.DailyStreak) dailyStreakResponse {
+	return dailyStreakResponse{
+		DailyID:        item.DailyID.String(),
+		Title:          item.Title,
+		IsDeleted:      item.IsDeleted,
+		CurrentStreak:  item.CurrentStreak,
+		BestStreak:     item.BestStreak,
+		FrozenByPause:  item.FrozenByPause,
+		LastResolvedAt: formatOptionalTime(item.LastResolvedAt),
 	}
 }
 
