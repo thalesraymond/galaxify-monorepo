@@ -73,7 +73,10 @@ export function DailyInsightsPage() {
         </ContentSurface>
       </div>
     )
-  } else if (isApiHttpError(consistencyQuery.error, 'DAILY_PLAYER_NOT_READY')) {
+  } else if (
+    consistencyQuery.data === undefined &&
+    isApiHttpError(consistencyQuery.error, 'DAILY_PLAYER_NOT_READY')
+  ) {
     body = (
       <ContentSurface tone="raised">
         <div className={styles.preparing}>
@@ -91,7 +94,7 @@ export function DailyInsightsPage() {
         </div>
       </ContentSurface>
     )
-  } else if (consistencyQuery.isError) {
+  } else if (consistencyQuery.data === undefined) {
     body = (
       <UnavailableState
         title="Daily insights are unavailable"
@@ -107,23 +110,43 @@ export function DailyInsightsPage() {
     const totalActivity = resolvedTotal + summary.skipped_count
     const windowDays = summary.window === '7d' ? 7 : 30
 
+    const staleNotice = consistencyQuery.isRefetchError ? (
+      <div className={styles.staleNote} role="alert">
+        <StatusBadge status="error" />
+        <span>Showing the last confirmed insights — refresh failed.</span>
+        <Button
+          aria-label="Retry insights refresh"
+          variant="secondary"
+          onClick={() => {
+            void consistencyQuery.refetch()
+          }}
+        >
+          Retry
+        </Button>
+      </div>
+    ) : null
+
     if (totalActivity === 0) {
       body = (
-        <EmptyState
-          title="No consistency data yet"
-          action={
-            <Link className={styles.primaryLink} to="/dailies">
-              Open Dailies
-            </Link>
-          }
-        >
-          No resolved Daily outcomes in the last {windowDays} days. Complete or resolve Dailies to
-          build your rolling consistency summary.
-        </EmptyState>
+        <div className={styles.sections}>
+          {staleNotice}
+          <EmptyState
+            title="No consistency data yet"
+            action={
+              <Link className={styles.primaryLink} to="/dailies">
+                Open Dailies
+              </Link>
+            }
+          >
+            No resolved Daily outcomes in the last {windowDays} days. Complete or resolve Dailies to
+            build your rolling consistency summary.
+          </EmptyState>
+        </div>
       )
     } else {
       body = (
         <div className={styles.sections}>
+          {staleNotice}
           <ContentSurface aria-labelledby="consistency-overview-heading">
             <div className={styles.sectionHead}>
               <h2 className={styles.sectionTitle} id="consistency-overview-heading">

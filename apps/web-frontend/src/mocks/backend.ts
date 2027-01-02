@@ -39,7 +39,6 @@ import {
   createResolvedDailyHistory,
   createResolvedExpeditionHistory,
   FIXED_DIFFICULTY_METADATA,
-  FIXED_MOCK_EPOCH_MS,
   FIXED_USER_ID,
   fixedUuid,
 } from './fixtures'
@@ -496,8 +495,7 @@ export class MockBackend {
     }
 
     const days = windowValue === '7d' ? 7 : 30
-    const nowMs =
-      this.scheduler instanceof SystemMockScheduler ? FIXED_MOCK_EPOCH_MS : this.scheduler.now()
+    const nowMs = this.scheduler.now()
     const todayLocal = formatCalendarDateInZone(new Date(nowMs), tz)
     const dateKeys = buildContiguousDates(todayLocal, days)
     const dateSet = new Set(dateKeys)
@@ -507,7 +505,9 @@ export class MockBackend {
       string,
       {
         title: string
-        latestKey: string
+        latestDueMs: number
+        latestArchivedMs: number
+        latestId: string
         completed: number
         missed: number
         skipped: number
@@ -525,17 +525,27 @@ export class MockBackend {
         continue
       }
       const bucket = countsByDate.get(localDate) ?? { completed: 0, missed: 0, skipped: 0 }
-      const sortKey = `${item.due_date}|${item.archived_at}|${item.id}`
+      const dueMs = Date.parse(item.due_date)
+      const archivedMs = Date.parse(item.archived_at)
       const dailyAcc = perDailyMap.get(item.daily_id) ?? {
         title: item.title,
-        latestKey: sortKey,
+        latestDueMs: dueMs,
+        latestArchivedMs: archivedMs,
+        latestId: item.id,
         completed: 0,
         missed: 0,
         skipped: 0,
       }
-      if (sortKey > dailyAcc.latestKey) {
+      if (
+        dueMs > dailyAcc.latestDueMs ||
+        (dueMs === dailyAcc.latestDueMs &&
+          (archivedMs > dailyAcc.latestArchivedMs ||
+            (archivedMs === dailyAcc.latestArchivedMs && item.id > dailyAcc.latestId)))
+      ) {
         dailyAcc.title = item.title
-        dailyAcc.latestKey = sortKey
+        dailyAcc.latestDueMs = dueMs
+        dailyAcc.latestArchivedMs = archivedMs
+        dailyAcc.latestId = item.id
       }
       if (item.status === 'COMPLETED') {
         completedCount += 1

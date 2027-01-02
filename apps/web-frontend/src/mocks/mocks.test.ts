@@ -435,68 +435,90 @@ describe('mock backend and strict MSW handlers', () => {
   })
 
   it('serves consistency summaries and bounded history filters over the generated contracts', async () => {
-    await withMockServer({ scenario: 'established-player' }, async () => {
-      const session = await login()
+    await withMockServer(
+      { scenario: 'established-player', scheduler: new ManualMockScheduler(FIXED_MOCK_EPOCH_MS) },
+      async () => {
+        const session = await login()
 
-      const consistencyRes = await fetch(
-        `${BASE}/api/daily/dailies/consistency?window=7d&tz=America/New_York`,
-        auth(session.access_token),
-      )
-      expect(consistencyRes.status).toBe(200)
-      const summary = (await readJson(consistencyRes)) as {
-        window: string
-        time_zone: string
-        completed_count: number
-        missed_count: number
-        skipped_count: number
-        consistency_rate: number | null
-        daily_series: unknown[]
-        per_daily: { daily_id: string }[]
-        per_daily_truncated: boolean
-      }
-      expect(summary.window).toBe('7d')
-      expect(summary.time_zone).toBe('America/New_York')
-      expect(summary.completed_count).toBe(1)
-      expect(summary.missed_count).toBe(1)
-      expect(summary.consistency_rate).toBe(0.5)
-      expect(summary.daily_series).toHaveLength(7)
-      expect(summary.per_daily).toHaveLength(1)
-      expect(summary.per_daily_truncated).toBe(false)
+        const consistencyRes = await fetch(
+          `${BASE}/api/daily/dailies/consistency?window=7d&tz=America/New_York`,
+          auth(session.access_token),
+        )
+        expect(consistencyRes.status).toBe(200)
+        const summary = (await readJson(consistencyRes)) as {
+          window: string
+          time_zone: string
+          completed_count: number
+          missed_count: number
+          skipped_count: number
+          consistency_rate: number | null
+          daily_series: unknown[]
+          per_daily: { daily_id: string }[]
+          per_daily_truncated: boolean
+        }
+        expect(summary.window).toBe('7d')
+        expect(summary.time_zone).toBe('America/New_York')
+        expect(summary.completed_count).toBe(1)
+        expect(summary.missed_count).toBe(1)
+        expect(summary.consistency_rate).toBe(0.5)
+        expect(summary.daily_series).toHaveLength(7)
+        expect(summary.per_daily).toHaveLength(1)
+        expect(summary.per_daily_truncated).toBe(false)
 
-      const invalidWindow = await fetch(
-        `${BASE}/api/daily/dailies/consistency?window=14d`,
-        auth(session.access_token),
-      )
-      expect(invalidWindow.status).toBe(422)
+        // Empty query parameter values default cleanly (matching Go handlers).
+        const emptyConsistency = await fetch(
+          `${BASE}/api/daily/dailies/consistency?window=&tz=`,
+          auth(session.access_token),
+        )
+        expect(emptyConsistency.status).toBe(200)
+        const defaultSummary = (await readJson(emptyConsistency)) as {
+          window: string
+          time_zone: string
+        }
+        expect(defaultSummary.window).toBe('30d')
+        expect(defaultSummary.time_zone).toBe('UTC')
 
-      const invalidTz = await fetch(
-        `${BASE}/api/daily/dailies/consistency?tz=Local`,
-        auth(session.access_token),
-      )
-      expect(invalidTz.status).toBe(422)
+        const emptyHistoryFilters = await fetch(
+          `${BASE}/api/daily/dailies/history?status=&from=&to=&daily_id=&cursor=`,
+          auth(session.access_token),
+        )
+        expect(emptyHistoryFilters.status).toBe(200)
 
-      const filteredHistory = await fetch(
-        `${BASE}/api/daily/dailies/history?status=MISSED&daily_id=${FIXED_DAILY_IDS.calibrate}`,
-        auth(session.access_token),
-      )
-      expect(filteredHistory.status).toBe(200)
-      const missedPage = (await readJson(filteredHistory)) as { items: { status: string }[] }
-      expect(missedPage.items).toHaveLength(1)
-      expect(missedPage.items[0]?.status).toBe('MISSED')
+        const invalidWindow = await fetch(
+          `${BASE}/api/daily/dailies/consistency?window=14d`,
+          auth(session.access_token),
+        )
+        expect(invalidWindow.status).toBe(422)
 
-      const unownedHistory = await fetch(
-        `${BASE}/api/daily/dailies/history?daily_id=99999999-0000-4000-8000-000000000001`,
-        auth(session.access_token),
-      )
-      expect(unownedHistory.status).toBe(200)
-      expect(await readJson(unownedHistory)).toEqual({ items: [], next_cursor: null })
+        const invalidTz = await fetch(
+          `${BASE}/api/daily/dailies/consistency?tz=Local`,
+          auth(session.access_token),
+        )
+        expect(invalidTz.status).toBe(422)
 
-      const invalidRange = await fetch(
-        `${BASE}/api/daily/dailies/history?from=2026-01-15T00:00:00Z&to=2026-01-14T00:00:00Z`,
-        auth(session.access_token),
-      )
-      expect(invalidRange.status).toBe(422)
-    })
+        const filteredHistory = await fetch(
+          `${BASE}/api/daily/dailies/history?status=MISSED&daily_id=${FIXED_DAILY_IDS.calibrate}`,
+          auth(session.access_token),
+        )
+        expect(filteredHistory.status).toBe(200)
+        const missedPage = (await readJson(filteredHistory)) as { items: { status: string }[] }
+        expect(missedPage.items).toHaveLength(1)
+        expect(missedPage.items[0]?.status).toBe('MISSED')
+
+        const unownedHistory = await fetch(
+          `${BASE}/api/daily/dailies/history?daily_id=99999999-0000-4000-8000-000000000001`,
+          auth(session.access_token),
+        )
+        expect(unownedHistory.status).toBe(200)
+        expect(await readJson(unownedHistory)).toEqual({ items: [], next_cursor: null })
+
+        const invalidRange = await fetch(
+          `${BASE}/api/daily/dailies/history?from=2026-01-15T00:00:00Z&to=2026-01-14T00:00:00Z`,
+          auth(session.access_token),
+        )
+        expect(invalidRange.status).toBe(422)
+      },
+    )
   })
 
   it('resets deterministically and defaults to the fixed response delay', () => {

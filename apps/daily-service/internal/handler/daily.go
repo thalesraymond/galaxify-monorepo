@@ -353,15 +353,26 @@ func (h *DailyHandler) ListDailyHistory(w http.ResponseWriter, r *http.Request, 
 		}
 		query.Status = &s
 	}
-	for name, target := range map[string]**time.Time{"from": &query.From, "to": &query.To} {
-		if value := q.Get(name); value != "" {
+	timeFieldErrors := make(map[string]string)
+	for _, pair := range []struct {
+		name   string
+		target **time.Time
+	}{
+		{name: "from", target: &query.From},
+		{name: "to", target: &query.To},
+	} {
+		if value := q.Get(pair.name); value != "" {
 			instant, err := time.Parse(time.RFC3339, value)
 			if err != nil {
-				sharedhttp.WriteValidationError(w, map[string]string{name: "must be a valid RFC3339 timestamp"})
-				return
+				timeFieldErrors[pair.name] = "must be a valid RFC3339 timestamp"
+				continue
 			}
-			*target = &instant
+			*pair.target = &instant
 		}
+	}
+	if len(timeFieldErrors) > 0 {
+		sharedhttp.WriteValidationError(w, timeFieldErrors)
+		return
 	}
 	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
 		sharedhttp.WriteValidationError(w, map[string]string{"to": "must be after from"})

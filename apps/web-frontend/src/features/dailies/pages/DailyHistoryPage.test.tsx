@@ -166,8 +166,9 @@ describe('/dailies/history', () => {
     await user.click(screen.getByRole('button', { name: 'Load more' }))
 
     expect(await screen.findByText('Could not load more outcomes.')).toBeInTheDocument()
-    // The loaded group stays visible and Retry is footer-local.
+    // The loaded group stays visible, Load more is hidden during failure, and Retry is footer-local.
     expect(screen.getByRole('heading', { name: 'Stable page outcome' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Retry loading more history' }))
     expect(
@@ -282,6 +283,43 @@ describe('/dailies/history', () => {
     expect(
       await screen.findByRole('heading', { name: 'Preparing your Daily history' }),
     ).toBeInTheDocument()
+  })
+
+  it('retains loaded history on refetch failure and recovers via refresh Retry', async () => {
+    const user = userEvent.setup()
+    await renderHistory()
+    expect(await screen.findByRole('region', { name: /January 14, 2026/ })).toBeInTheDocument()
+
+    // Navigate to Current Dailies and complete a Daily to invalidate history cache.
+    const tabs = screen.getByRole('navigation', { name: 'Dailies navigation' })
+    await user.click(within(tabs).getByRole('link', { name: 'Current' }))
+    await user.click(await screen.findByRole('button', { name: 'Complete Calibrate sensors' }))
+
+    // Fail the history refetch with 503 DAILY_PLAYER_NOT_READY; loaded pages must stay visible.
+    server.server.use(
+      http.get('/api/daily/dailies/history', () =>
+        HttpResponse.json(
+          { error: { code: 'DAILY_PLAYER_NOT_READY', message: 'Temporary pause.' } },
+          { status: 503 },
+        ),
+      ),
+    )
+
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Dailies navigation' })).getByRole('link', {
+        name: 'History',
+      }),
+    )
+
+    expect(await screen.findByText(/Showing the last confirmed history/i)).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: /January 14, 2026/ })).toBeInTheDocument()
+    expect(screen.queryByText('Could not load more outcomes.')).not.toBeInTheDocument()
+
+    // Recover via refresh Retry and confirm the stale notice clears.
+    server.server.resetHandlers()
+    await user.click(screen.getByRole('button', { name: 'Retry history refresh' }))
+    expect(await screen.findByRole('region', { name: /January 15, 2026/ })).toBeInTheDocument()
+    expect(screen.queryByText(/Showing the last confirmed history/i)).not.toBeInTheDocument()
   })
 })
 

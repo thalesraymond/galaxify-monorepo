@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -214,6 +215,16 @@ func TestListDailyHistory_BoundedFilters(t *testing.T) {
 			wantFieldError: map[string]string{"to": "must be a valid RFC3339 timestamp"},
 		},
 		{
+			name:          "rejects both invalid from and to deterministically",
+			target:        "/dailies/history?from=bad-from&to=bad-to",
+			wantStatus:    http.StatusUnprocessableEntity,
+			wantErrorCode: "VALIDATION_FAILED",
+			wantFieldError: map[string]string{
+				"from": "must be a valid RFC3339 timestamp",
+				"to":   "must be a valid RFC3339 timestamp",
+			},
+		},
+		{
 			name:           "rejects from equal to to",
 			target:         "/dailies/history?from=2026-03-10T00:00:00Z&to=2026-03-10T00:00:00Z",
 			wantStatus:     http.StatusUnprocessableEntity,
@@ -250,8 +261,24 @@ func TestListDailyHistory_BoundedFilters(t *testing.T) {
 
 			sharedhttptest.WantStatus(t, rec, tc.wantStatus)
 			if len(tc.wantFieldError) > 0 {
+				var env struct {
+					Error struct {
+						Code    string `json:"code"`
+						Details struct {
+							FieldErrors map[string]string `json:"field_errors"`
+						} `json:"details"`
+					} `json:"error"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+					t.Fatalf("decode validation error: %v", err)
+				}
+				if env.Error.Code != "VALIDATION_FAILED" {
+					t.Errorf("error.code = %q, want VALIDATION_FAILED", env.Error.Code)
+				}
 				for field, msg := range tc.wantFieldError {
-					sharedhttptest.WantFieldError(t, rec, field, msg)
+					if got := env.Error.Details.FieldErrors[field]; got != msg {
+						t.Errorf("field_errors[%q] = %q, want %q", field, got, msg)
+					}
 				}
 			} else if tc.wantErrorCode != "" {
 				sharedhttptest.WantErrorCode(t, rec, tc.wantErrorCode)

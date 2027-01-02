@@ -5,11 +5,14 @@ import { http, HttpResponse } from 'msw'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SESSION_REFRESH_STORAGE_KEY } from '@/features/auth'
-import { createMockTestServer, onUnhandledMockRequest } from '@/mocks'
+import { createMockTestServer, ManualMockScheduler, onUnhandledMockRequest } from '@/mocks'
 import { FIXED_DAILY_IDS, FIXED_MOCK_EPOCH_MS, fixedUuid } from '@/mocks/fixtures'
 import { renderAppAt } from '@/test/renderApp'
 
-const server = createMockTestServer({ scenario: 'established-player' })
+const server = createMockTestServer({
+  scenario: 'established-player',
+  scheduler: new ManualMockScheduler(FIXED_MOCK_EPOCH_MS),
+})
 
 beforeAll(() => {
   server.server.listen({ onUnhandledRequest: onUnhandledMockRequest })
@@ -285,5 +288,43 @@ describe('/dailies/insights', () => {
     ).toBeInTheDocument()
     expect(await screen.findByText(/Filtered by Daily:/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Clear Daily filter' })).toBeInTheDocument()
+  })
+
+  it('retains confirmed insights on refetch failure after Daily completion and recovers on Retry', async () => {
+    const user = userEvent.setup()
+    await renderInsights()
+    expect(await screen.findByRole('heading', { name: '30-day consistency' })).toBeInTheDocument()
+
+    // Switch to Current Dailies and complete a pending Daily to invalidate consistency cache.
+    const tabs = screen.getByRole('navigation', { name: 'Dailies navigation' })
+    await user.click(within(tabs).getByRole('link', { name: 'Current' }))
+    const completeButton = await screen.findByRole('button', { name: 'Complete Calibrate sensors' })
+    await user.click(completeButton)
+
+    // Fail the background consistency refetch with 503 DAILY_PLAYER_NOT_READY.
+    server.server.use(
+      http.get('/api/daily/dailies/consistency', () =>
+        HttpResponse.json(
+          { error: { code: 'DAILY_PLAYER_NOT_READY', message: 'Temporary pause.' } },
+          { status: 503 },
+        ),
+      ),
+    )
+
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Dailies navigation' })).getByRole('link', {
+        name: 'Insights',
+      }),
+    )
+
+    // Previously confirmed summary remains visible alongside stale notice + Retry.
+    expect(await screen.findByText(/Showing the last confirmed insights/i)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '30-day consistency' })).toBeInTheDocument()
+
+    // Recover on Retry and confirm updated count reflects the newly completed Daily.
+    server.server.resetHandlers()
+    await user.click(screen.getByRole('button', { name: 'Retry insights refresh' }))
+    expect(await screen.findByText('2 of 3 resolved')).toBeInTheDocument()
+    expect(screen.queryByText(/Showing the last confirmed insights/i)).not.toBeInTheDocument()
   })
 })

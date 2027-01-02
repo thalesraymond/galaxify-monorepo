@@ -73,12 +73,16 @@ export const dailiesQueryKey = (filters: ApiQuery = {}) => ['dailies', filters] 
 
 export const dailyQueryKey = (id: string) => ['dailies', 'daily', id] as const
 
+export const dailyHistoryRootKey = ['dailies', 'history'] as const
+
+export const dailyConsistencyRootKey = ['dailies', 'consistency'] as const
+
 /** History pages accumulate under one key per active filter set; a cursor-bearing string key is used by manual pagers. */
 export const dailyHistoryQueryKey = (
   filterOrCursor?: string | Omit<DailyHistoryFilters, 'cursor' | 'limit'>,
 ) => {
   if (filterOrCursor === undefined) {
-    return ['dailies', 'history'] as const
+    return dailyHistoryRootKey
   }
   if (typeof filterOrCursor === 'string') {
     return ['dailies', 'history', filterOrCursor] as const
@@ -88,9 +92,7 @@ export const dailyHistoryQueryKey = (
     filterOrCursor.from !== undefined ||
     filterOrCursor.to !== undefined ||
     filterOrCursor.daily_id !== undefined
-  return hasFilters
-    ? (['dailies', 'history', filterOrCursor] as const)
-    : (['dailies', 'history'] as const)
+  return hasFilters ? (['dailies', 'history', filterOrCursor] as const) : dailyHistoryRootKey
 }
 
 export const dailyConsistencyQueryKey = (params: DailyConsistencyParams = {}) =>

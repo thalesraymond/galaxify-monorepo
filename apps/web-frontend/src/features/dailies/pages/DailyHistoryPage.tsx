@@ -210,7 +210,24 @@ export function DailyHistoryPage() {
   }
 
   const pagesLoaded = (historyQuery.data?.pages.length ?? 0) > 0
-  const continuationFailed = historyQuery.isError && pagesLoaded
+  const refetchFailed = historyQuery.isRefetchError && pagesLoaded
+  const continuationFailed = historyQuery.isFetchNextPageError && pagesLoaded
+
+  const staleNotice = refetchFailed ? (
+    <div className={styles.staleNote} role="alert">
+      <StatusBadge status="error" />
+      <span>Showing the last confirmed history — refresh failed.</span>
+      <Button
+        aria-label="Retry history refresh"
+        variant="secondary"
+        onClick={() => {
+          void historyQuery.refetch()
+        }}
+      >
+        Retry
+      </Button>
+    </div>
+  ) : null
 
   let body: ReactNode
   if (rangeInvalid) {
@@ -225,7 +242,7 @@ export function DailyHistoryPage() {
         <Skeleton lines={5} />
       </ContentSurface>
     )
-  } else if (isApiHttpError(historyQuery.error, 'DAILY_PLAYER_NOT_READY')) {
+  } else if (!pagesLoaded && isApiHttpError(historyQuery.error, 'DAILY_PLAYER_NOT_READY')) {
     body = (
       <ContentSurface tone="raised">
         <div className={styles.preparing}>
@@ -253,34 +270,40 @@ export function DailyHistoryPage() {
       />
     )
   } else if (groups.length === 0) {
-    body = hasActiveFilters ? (
-      <EmptyState
-        embedded
-        title="No matching Daily outcomes"
-        action={
-          <Button variant="secondary" onClick={resetFilters}>
-            Clear filters
-          </Button>
-        }
-      >
-        No archived outcomes match your current filters.
-      </EmptyState>
-    ) : (
-      <EmptyState
-        embedded
-        title="No Daily history yet"
-        action={
-          <Link className={styles.createLink} to="/dailies/new">
-            Create Daily
-          </Link>
-        }
-      >
-        Completed and missed Dailies appear here after their due time passes.
-      </EmptyState>
+    body = (
+      <div className={styles.history}>
+        {staleNotice}
+        {hasActiveFilters ? (
+          <EmptyState
+            embedded
+            title="No matching Daily outcomes"
+            action={
+              <Button variant="secondary" onClick={resetFilters}>
+                Clear filters
+              </Button>
+            }
+          >
+            No archived outcomes match your current filters.
+          </EmptyState>
+        ) : (
+          <EmptyState
+            embedded
+            title="No Daily history yet"
+            action={
+              <Link className={styles.createLink} to="/dailies/new">
+                Create Daily
+              </Link>
+            }
+          >
+            Completed and missed Dailies appear here after their due time passes.
+          </EmptyState>
+        )}
+      </div>
     )
   } else {
     body = (
       <div className={styles.history}>
+        {staleNotice}
         {groups.map((group) => (
           <section
             aria-labelledby={`history-group-${group.date}`}
@@ -306,7 +329,7 @@ export function DailyHistoryPage() {
               Could not load more outcomes.
             </p>
           ) : null}
-          {historyQuery.hasNextPage ? (
+          {historyQuery.hasNextPage && !continuationFailed ? (
             <LoadMore
               loading={historyQuery.isFetchingNextPage}
               onLoadMore={() => {

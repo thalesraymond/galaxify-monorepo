@@ -75,6 +75,18 @@
   margin: 0;
 }
 
+.staleNote {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-notice);
+  background: var(--color-surface);
+  font-size: 0.875rem;
+}
+
 .pausedNotice,
 .truncatedNote {
   margin: 0 0 var(--space-4);
