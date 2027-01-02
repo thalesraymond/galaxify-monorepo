@@ -11,6 +11,7 @@ import (
 )
 
 type Querier interface {
+	ConfirmFunding(ctx context.Context, arg ConfirmFundingParams) (Expedition, error)
 	CountFleetMembers(ctx context.Context, fleetID pgtype.UUID) (int64, error)
 	CreateTestTable(ctx context.Context, name string) (TestTable, error)
 	DeleteFleetMember(ctx context.Context, arg DeleteFleetMemberParams) error
@@ -30,6 +31,7 @@ type Querier interface {
 	GetFleetInvitationByCodeForUpdate(ctx context.Context, inviteCode string) (FleetInvitation, error)
 	GetFleetMemberByFleetAndUser(ctx context.Context, arg GetFleetMemberByFleetAndUserParams) (FleetMember, error)
 	GetFleetMemberByUser(ctx context.Context, userID pgtype.UUID) (FleetMember, error)
+	GetForUpdateByID(ctx context.Context, id pgtype.UUID) (Expedition, error)
 	GetLastResolveAt(ctx context.Context, userID pgtype.UUID) (pgtype.Timestamptz, error)
 	GetNextOwnerCandidate(ctx context.Context, arg GetNextOwnerCandidateParams) (FleetMember, error)
 	GetResultByExpedition(ctx context.Context, expeditionID pgtype.UUID) (ExpeditionResult, error)
@@ -54,6 +56,7 @@ type Querier interface {
 	ListTestTables(ctx context.Context) ([]TestTable, error)
 	MarkFleetInvitationUsed(ctx context.Context, arg MarkFleetInvitationUsedParams) (FleetInvitation, error)
 	MarkOutboxPublished(ctx context.Context, id int64) error
+	RejectFunding(ctx context.Context, id pgtype.UUID) (Expedition, error)
 	RevokeAllOpenFleetInvitations(ctx context.Context, arg RevokeAllOpenFleetInvitationsParams) error
 	RevokeFleetInvitation(ctx context.Context, arg RevokeFleetInvitationParams) (FleetInvitation, error)
 	SeedShipCache(ctx context.Context, arg SeedShipCacheParams) error

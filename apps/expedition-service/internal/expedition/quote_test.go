@@ -330,7 +330,7 @@ func TestLaunchQuoteParity(t *testing.T) {
 				},
 			}
 			launcher := NewManager(readStore, launchTxStarter{tx: &launchFakeTx{}}, func(pgx.Tx) LaunchStore { return launchStore },
-				WithClock(func() time.Time { return now }), WithJitter(func() time.Duration { return 0 }))
+				WithClock(func() time.Time { return now }))
 
 			quote, err := launcher.Quote(t.Context(), userID, 10)
 			if err != nil {

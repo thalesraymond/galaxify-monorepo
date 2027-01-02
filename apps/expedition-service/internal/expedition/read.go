@@ -32,7 +32,7 @@ type Record struct {
 	UserID            uuid.UUID
 	MaterialsInvested int32
 	SuccessChance     float64
-	ResolveAt         time.Time
+	ResolveAt         *time.Time
 	Status            string
 	CreatedAt         time.Time
 	ResolvedAt        *time.Time
@@ -68,14 +68,13 @@ type manager struct {
 	txStarter          TxStarter
 	launchStoreFactory func(pgx.Tx) LaunchStore
 	now                func() time.Time
-	jitter             func() time.Duration
 }
 
 // NewManager creates the expedition lifecycle manager.
 func NewManager(store readStore, txStarter TxStarter, launchStoreFactory func(pgx.Tx) LaunchStore, opts ...ManagerOption) Manager {
 	manager := &manager{
 		store: store, txStarter: txStarter, launchStoreFactory: launchStoreFactory,
-		now: time.Now, jitter: defaultLaunchJitter,
+		now: time.Now,
 	}
 	for _, opt := range opts {
 		opt(manager)
@@ -157,9 +156,12 @@ func recordFromDatabase(expedition database.Expedition) Record {
 		UserID:            uuid.UUID(expedition.UserID.Bytes),
 		MaterialsInvested: expedition.MaterialsInvested,
 		SuccessChance:     expedition.SuccessChance,
-		ResolveAt:         expedition.ResolveAt.Time,
 		Status:            expedition.Status,
 		CreatedAt:         expedition.CreatedAt.Time,
+	}
+	if expedition.ResolveAt.Valid {
+		resolveAt := expedition.ResolveAt.Time
+		record.ResolveAt = &resolveAt
 	}
 	if expedition.ResolvedAt.Valid {
 		resolvedAt := expedition.ResolvedAt.Time

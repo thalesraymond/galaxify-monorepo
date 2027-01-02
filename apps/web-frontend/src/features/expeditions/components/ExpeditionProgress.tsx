@@ -28,8 +28,14 @@ export function ExpeditionProgress({
   return (
     <ContentSurface tone="raised" aria-labelledby={headingId}>
       <h2 id={headingId}>Expedition in flight</h2>
-      <ExpeditionCountdown resolveAt={expedition.resolve_at} />
-      <p className={styles.resolveTime}>Resolves at {formatAbsoluteTime(expedition.resolve_at)}.</p>
+      {expedition.resolve_at !== null ? (
+        <>
+          <ExpeditionCountdown resolveAt={expedition.resolve_at} />
+          <p className={styles.resolveTime}>
+            Resolves at {formatAbsoluteTime(expedition.resolve_at)}.
+          </p>
+        </>
+      ) : null}
       <dl className={styles.facts}>
         <div>
           <dt>Investment</dt>

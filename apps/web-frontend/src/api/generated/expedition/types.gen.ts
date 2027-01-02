@@ -9,7 +9,7 @@ export type HealthResponse = {
     service: string;
 };
 
-export type ExpeditionStatus = 'IN_FLIGHT' | 'RESOLVED' | 'FAILED';
+export type ExpeditionStatus = 'FUNDING_PENDING' | 'FUNDING_REJECTED' | 'IN_FLIGHT' | 'RESOLVED' | 'FAILED';
 
 export type Outcome = 'SUCCESS' | 'FAILURE';
 
@@ -37,9 +37,9 @@ export type Expedition = {
     materials_invested: number;
     success_chance: number;
     /**
-     * RFC3339Nano timestamp.
+     * RFC3339Nano timestamp anchored when funding is confirmed; null while FUNDING_PENDING or when FUNDING_REJECTED.
      */
-    resolve_at: string;
+    resolve_at: string | null;
     status: ExpeditionStatus;
     /**
      * RFC3339Nano timestamp.
@@ -394,7 +394,7 @@ export type ExpeditionLaunchError = ExpeditionLaunchErrors[keyof ExpeditionLaunc
 
 export type ExpeditionLaunchResponses = {
     /**
-     * Expedition launched.
+     * Expedition created in FUNDING_PENDING awaiting authoritative Ship debit.
      */
     201: Expedition;
 };

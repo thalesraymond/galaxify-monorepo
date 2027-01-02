@@ -42,6 +42,8 @@ func newTestExpeditionLaunchRouter(t *testing.T, manager expedition.Launcher) (h
 func TestExpeditionLaunchHandlerLaunch(t *testing.T) {
 	userID := uuid.New()
 	record := testExpeditionRecord(userID)
+	record.Status = expedition.StatusFundingPending
+	record.ResolveAt = nil
 	tests := []struct {
 		name          string
 		body          string
@@ -90,9 +92,13 @@ func TestExpeditionLaunchHandlerLaunch(t *testing.T) {
 				sharedhttptest.WantErrorCode(t, rec, test.wantErrorCode)
 				return
 			}
+			rawBody := rec.Body.String()
 			var response expeditionResponse
 			sharedhttptest.DecodeBody(t, rec, &response)
 			assertExpeditionResponse(t, response, record)
+			if !strings.Contains(rawBody, `"resolve_at":null`) {
+				t.Errorf("launch response body = %s, want explicit \"resolve_at\":null", rawBody)
+			}
 		})
 	}
 }

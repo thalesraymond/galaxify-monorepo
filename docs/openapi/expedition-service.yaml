@@ -53,8 +53,10 @@ paths:
       operationId: expeditionCurrent
       summary: Return the authenticated Player's active Expedition.
       description: |
+        Returns an active Expedition in `FUNDING_PENDING` or `IN_FLIGHT`.
         `EXPEDITION_NOT_FOUND` from this operation means the Player has no
-        active Expedition; the frontend maps it to a typed `none` state.
+        active Expedition (including once rejected, resolved, or failed); the
+        frontend maps it to a typed `none` state.
       tags: [expeditions]
       x-implementation-status: implemented
       security:
@@ -226,7 +228,7 @@ paths:
               $ref: "#/components/schemas/LaunchExpeditionRequest"
       responses:
         "201":
-          description: Expedition launched.
+          description: Expedition created in FUNDING_PENDING awaiting authoritative Ship debit.
           headers:
             X-Request-Id:
               $ref: "#/components/headers/XRequestId"
@@ -297,7 +299,7 @@ components:
 
     ExpeditionStatus:
       type: string
-      enum: [IN_FLIGHT, RESOLVED, FAILED]
+      enum: [FUNDING_PENDING, FUNDING_REJECTED, IN_FLIGHT, RESOLVED, FAILED]
 
     Outcome:
       type: string
@@ -360,9 +362,11 @@ components:
           minimum: 0
           maximum: 1
         resolve_at:
-          type: string
+          type: [string, "null"]
           format: date-time
-          description: RFC3339Nano timestamp.
+          description: >-
+            RFC3339Nano timestamp anchored when funding is confirmed; null while
+            FUNDING_PENDING or when FUNDING_REJECTED.
         status:
           $ref: "#/components/schemas/ExpeditionStatus"
         created_at:

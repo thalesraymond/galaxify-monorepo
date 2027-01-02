@@ -201,8 +201,8 @@ approved progression and zero-hull contract for `expedition-service`:
 
 ## Approved follow-up: Authoritative expedition funding state machine (#323)
 
-**Status: approved contract, not implemented.** The Phase 1 behavior above
-remains the delivered baseline until #348 (and #335) land.
+**Status: implemented (#348; ship-service authority in #335).** Frontend UI
+exposure of pending and rejected states remains tracked in #355.
 
 [ADR-0017](../adr/0017-expedition-funding-state-machine.md) defines the
 approved funding state machine, slot occupancy, and event contracts:

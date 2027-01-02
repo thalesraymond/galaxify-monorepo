@@ -132,6 +132,18 @@ func run(logger *slog.Logger) error {
 		events.WithLogger(logger),
 		events.WithSchemaValidation(schemaValidator),
 	))
+	subscriber.On(events.ExpeditionFundingConfirmedEventType, consumer.NewExpeditionFundingConfirmedHandler(
+		pool,
+		idempotencyStoreFactory,
+		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
+	))
+	subscriber.On(events.ExpeditionFundingRejectedEventType, consumer.NewExpeditionFundingRejectedHandler(
+		pool,
+		idempotencyStoreFactory,
+		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
+	))
 	subscriber.On("user.created", consumer.NewUserCreatedHandler(
 		pool,
 		idempotencyStoreFactory,

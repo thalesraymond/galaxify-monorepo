@@ -18,9 +18,28 @@ WHERE id = $1 AND user_id = $2;
 SELECT * FROM expedition_results
 WHERE expedition_id = $1;
 
+-- name: GetForUpdateByID :one
+SELECT * FROM expeditions
+WHERE id = $1
+FOR UPDATE;
+
+-- name: ConfirmFunding :one
+UPDATE expeditions
+SET status = 'IN_FLIGHT',
+    success_chance = $2,
+    resolve_at = $3
+WHERE id = $1 AND status = 'FUNDING_PENDING'
+RETURNING *;
+
+-- name: RejectFunding :one
+UPDATE expeditions
+SET status = 'FUNDING_REJECTED'
+WHERE id = $1 AND status = 'FUNDING_PENDING'
+RETURNING *;
+
 -- name: GetCurrentByUser :one
 SELECT * FROM expeditions
-WHERE user_id = $1 AND status = 'IN_FLIGHT'
+WHERE user_id = $1 AND status IN ('FUNDING_PENDING', 'IN_FLIGHT')
 ORDER BY created_at DESC
 LIMIT 1;
 
@@ -32,8 +51,8 @@ LIMIT $2 OFFSET $3;
 
 -- name: GetLastResolveAt :one
 SELECT resolve_at FROM expeditions
-WHERE user_id = $1
-ORDER BY created_at DESC
+WHERE user_id = $1 AND status IN ('RESOLVED', 'FAILED')
+ORDER BY resolve_at DESC NULLS LAST
 LIMIT 1;
 
 -- name: InsertExpeditionResult :one
