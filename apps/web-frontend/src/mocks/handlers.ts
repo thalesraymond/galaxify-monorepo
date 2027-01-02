@@ -9,6 +9,7 @@ import type { ZodType } from 'zod'
 
 import {
   zCreateDailyRequest,
+  zDailyConsistencyResponse,
   zDailyCreateResponse,
   zDailyDifficultiesResponse,
   zDailyGetResponse,
@@ -145,6 +146,25 @@ export function createMockHandlers(backend: MockBackend): RequestHandler[] {
           backend.listDailyHistory(bearer(request), {
             ...cursorOf(request),
             ...limitOf(request),
+            ...statusOf(request),
+            ...fromOf(request),
+            ...toOf(request),
+            ...dailyIdOf(request),
+          }),
+          200,
+          request,
+          backend,
+        ),
+      ),
+    ),
+    http.get(
+      '/api/daily/dailies/consistency',
+      handle(backend, ({ request }) =>
+        respond(
+          zDailyConsistencyResponse,
+          backend.getDailyConsistency(bearer(request), {
+            ...windowOf(request),
+            ...tzOf(request),
           }),
           200,
           request,
@@ -463,7 +483,7 @@ function bearer(request: Request): string | undefined {
 
 function cursorOf(request: Request): { cursor?: string } {
   const value = new URL(request.url).searchParams.get('cursor')
-  return value === null ? {} : { cursor: value }
+  return value === null || value === '' ? {} : { cursor: value }
 }
 
 function numberQueryOf(request: Request, key: string): number {
@@ -474,17 +494,17 @@ function numberQueryOf(request: Request, key: string): number {
 
 function statusOf(request: Request): { status?: string } {
   const value = new URL(request.url).searchParams.get('status')
-  return value === null ? {} : { status: value }
+  return value === null || value === '' ? {} : { status: value }
 }
 
 function fromOf(request: Request): { from?: string } {
   const value = new URL(request.url).searchParams.get('from')
-  return value === null ? {} : { from: value }
+  return value === null || value === '' ? {} : { from: value }
 }
 
 function toOf(request: Request): { to?: string } {
   const value = new URL(request.url).searchParams.get('to')
-  return value === null ? {} : { to: value }
+  return value === null || value === '' ? {} : { to: value }
 }
 
 function limitOf(request: Request): { limit?: number } {
@@ -497,4 +517,19 @@ function offsetOf(request: Request): { offset?: number } {
   const value = new URL(request.url).searchParams.get('offset')
   const parsed = value === null ? undefined : Number.parseInt(value, 10)
   return parsed === undefined || Number.isNaN(parsed) ? {} : { offset: parsed }
+}
+
+function dailyIdOf(request: Request): { daily_id?: string } {
+  const value = new URL(request.url).searchParams.get('daily_id')
+  return value === null || value === '' ? {} : { daily_id: value }
+}
+
+function windowOf(request: Request): { window?: string } {
+  const value = new URL(request.url).searchParams.get('window')
+  return value === null || value === '' ? {} : { window: value }
+}
+
+function tzOf(request: Request): { tz?: string } {
+  const value = new URL(request.url).searchParams.get('tz')
+  return value === null || value === '' ? {} : { tz: value }
 }

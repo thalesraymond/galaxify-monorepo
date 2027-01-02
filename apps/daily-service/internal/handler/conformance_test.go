@@ -38,6 +38,7 @@ func TestOpenAPIConformance(t *testing.T) {
 		{Method: http.MethodPost, Path: "/dailies"},
 		{Method: http.MethodGet, Path: "/dailies"},
 		{Method: http.MethodGet, Path: "/dailies/history"},
+		{Method: http.MethodGet, Path: "/dailies/consistency"},
 		{Method: http.MethodGet, Path: "/dailies/difficulties"},
 		{Method: http.MethodGet, Path: "/dailies/{id}"},
 		{Method: http.MethodPatch, Path: "/dailies/{id}"},
@@ -402,6 +403,117 @@ func TestOpenAPIConformance(t *testing.T) {
 		{
 			name: "history invalid status filter", method: http.MethodGet, target: "/dailies/history?status=PENDING",
 			wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
+		{
+			name: "history filtered by range and daily_id", method: http.MethodGet,
+			target: "/dailies/history?status=COMPLETED&from=2026-09-01T00:00:00Z&to=2026-09-30T00:00:00Z&daily_id=" + dailyID.String(),
+			configure: func(m *mockDailyManager) {
+				m.listHistory = func(_ context.Context, _ uuid.UUID, query daily.HistoryQuery) (daily.HistoryPage, error) {
+					if query.From == nil || query.To == nil || query.DailyID == nil || *query.DailyID != dailyID {
+						return daily.HistoryPage{}, errors.New("unexpected filter params")
+					}
+					return daily.HistoryPage{Items: []daily.DailyHistory{history}}, nil
+				}
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "history invalid date range", method: http.MethodGet,
+			target:     "/dailies/history?from=2026-09-30T00:00:00Z&to=2026-09-01T00:00:00Z",
+			wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
+		{
+			name: "history invalid daily_id", method: http.MethodGet,
+			target:     "/dailies/history?daily_id=not-a-uuid",
+			wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
+		{
+			name: "consistency summary 7d", method: http.MethodGet,
+			target: "/dailies/consistency?window=7d&tz=America/New_York",
+			configure: func(m *mockDailyManager) {
+				rate := 0.8
+				m.consistency = func(_ context.Context, _ uuid.UUID, query daily.ConsistencyQuery) (daily.ConsistencySummary, error) {
+					if query.Window != daily.ConsistencyWindow7d || query.TimeZone != "America/New_York" {
+						return daily.ConsistencySummary{}, errors.New("unexpected consistency query")
+					}
+					return daily.ConsistencySummary{
+						Window:          daily.ConsistencyWindow7d,
+						TimeZone:        "America/New_York",
+						CompletedCount:  4,
+						MissedCount:     1,
+						SkippedCount:    1,
+						ConsistencyRate: &rate,
+						DailySeries: []daily.ConsistencyDayPoint{
+							{Date: "2026-09-15", CompletedCount: 4, MissedCount: 1, SkippedCount: 1},
+						},
+						PerDaily: []daily.PerDailyConsistency{
+							{
+								DailyID:         dailyID,
+								Title:           "Explore Mars",
+								IsDeleted:       false,
+								CompletedCount:  4,
+								MissedCount:     1,
+								SkippedCount:    1,
+								ConsistencyRate: &rate,
+							},
+						},
+						PerDailyTruncated: false,
+					}, nil
+				}
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "consistency summary zero denominator", method: http.MethodGet,
+			target: "/dailies/consistency",
+			configure: func(m *mockDailyManager) {
+				m.consistency = func(_ context.Context, _ uuid.UUID, query daily.ConsistencyQuery) (daily.ConsistencySummary, error) {
+					return daily.ConsistencySummary{
+						Window:            daily.ConsistencyWindow30d,
+						TimeZone:          "UTC",
+						SkippedCount:      2,
+						ConsistencyRate:   nil,
+						DailySeries:       []daily.ConsistencyDayPoint{{Date: "2026-09-15", SkippedCount: 2}},
+						PerDaily:          []daily.PerDailyConsistency{},
+						PerDailyTruncated: false,
+					}, nil
+				}
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "consistency invalid window", method: http.MethodGet,
+			target:     "/dailies/consistency?window=90d",
+			wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
+		{
+			name: "consistency invalid tz", method: http.MethodGet,
+			target:     "/dailies/consistency?tz=Local",
+			wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
+		{
+			name: "consistency player not ready", method: http.MethodGet,
+			target: "/dailies/consistency",
+			configure: func(m *mockDailyManager) {
+				m.consistency = func(context.Context, uuid.UUID, daily.ConsistencyQuery) (daily.ConsistencySummary, error) {
+					return daily.ConsistencySummary{}, daily.ErrPlayerNotReady
+				}
+			},
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name: "consistency internal error", method: http.MethodGet,
+			target: "/dailies/consistency",
+			configure: func(m *mockDailyManager) {
+				m.consistency = func(context.Context, uuid.UUID, daily.ConsistencyQuery) (daily.ConsistencySummary, error) {
+					return daily.ConsistencySummary{}, errors.New("db down")
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name: "consistency missing auth", method: http.MethodGet,
+			target: "/dailies/consistency", noAuth: true, wantStatus: http.StatusUnauthorized,
 		},
 		{
 			name: "list dailies rejects skipped status", method: http.MethodGet, target: "/dailies?status=SKIPPED",

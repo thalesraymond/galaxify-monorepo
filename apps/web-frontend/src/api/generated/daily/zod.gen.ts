@@ -117,6 +117,37 @@ export const zDailyHistoryPage = z.object({
     next_cursor: z.string().nullable()
 });
 
+export const zConsistencyWindow = z.enum(['7d', '30d']);
+
+export const zConsistencyDayPoint = z.object({
+    date: z.iso.date(),
+    completed_count: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    missed_count: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    skipped_count: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })
+});
+
+export const zPerDailyConsistency = z.object({
+    daily_id: z.uuid(),
+    title: z.string(),
+    is_deleted: z.boolean(),
+    completed_count: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    missed_count: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    skipped_count: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    consistency_rate: z.number().gte(0).lte(1).nullable()
+});
+
+export const zConsistencySummary = z.object({
+    window: zConsistencyWindow,
+    time_zone: z.string(),
+    completed_count: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    missed_count: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    skipped_count: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    consistency_rate: z.number().gte(0).lte(1).nullable(),
+    daily_series: z.array(zConsistencyDayPoint),
+    per_daily: z.array(zPerDailyConsistency),
+    per_daily_truncated: z.boolean()
+});
+
 /**
  * Backend-owned reward and missed-hull-damage metadata for one tier.
  */
@@ -217,13 +248,30 @@ export const zDailyHistoryHeaders = z.object({
 export const zDailyHistoryQuery = z.object({
     cursor: z.string().optional(),
     limit: z.int().gte(1).lte(100).optional(),
-    status: zDailyHistoryStatus.optional()
+    status: zDailyHistoryStatus.optional(),
+    from: z.iso.datetime().optional(),
+    to: z.iso.datetime().optional(),
+    daily_id: z.uuid().optional()
 });
 
 /**
  * One stable descending page of archived Daily outcomes.
  */
 export const zDailyHistoryResponse = zDailyHistoryPage;
+
+export const zDailyConsistencyHeaders = z.object({
+    'X-Request-Id': z.uuid().optional()
+});
+
+export const zDailyConsistencyQuery = z.object({
+    window: zConsistencyWindow.optional(),
+    tz: z.string().optional()
+});
+
+/**
+ * Rolling consistency summary.
+ */
+export const zDailyConsistencyResponse = zConsistencySummary;
 
 export const zDailyDifficultiesHeaders = z.object({
     'X-Request-Id': z.uuid().optional()

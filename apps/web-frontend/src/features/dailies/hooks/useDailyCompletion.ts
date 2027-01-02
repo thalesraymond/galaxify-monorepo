@@ -11,7 +11,13 @@ import {
   type SessionGuard,
 } from '@/shared/reconciliation'
 
-import { completeDaily, dailiesQueryKey, type DailyListFilters } from '../api/dailyApi'
+import {
+  completeDaily,
+  dailiesQueryKey,
+  dailyConsistencyRootKey,
+  dailyHistoryRootKey,
+  type DailyListFilters,
+} from '../api/dailyApi'
 import {
   dailyAwardObservationKey,
   registerDailyAwardObservation,
@@ -171,6 +177,8 @@ export function useDailyCompletion(
         // Roll back, then let the authoritative refetch settle the row as
         // completed (spec §3.3), and reconcile the Ship as if this tab had won.
         void queryClient.invalidateQueries({ queryKey: dailiesQueryKey(filters) })
+        void queryClient.invalidateQueries({ queryKey: dailyHistoryRootKey })
+        void queryClient.invalidateQueries({ queryKey: dailyConsistencyRootKey })
         const expectedAward = difficulties.get(variables.difficulty)?.reward ?? 0
         registerDailyAwardObservation(
           variables.dailyId,
@@ -201,6 +209,8 @@ export function useDailyCompletion(
       // Refresh the authoritative list; each reconciliation observation also
       // refreshes the shared Ship cache through its owning feature (§3.4).
       void queryClient.invalidateQueries({ queryKey: dailiesQueryKey(filters) })
+      void queryClient.invalidateQueries({ queryKey: dailyHistoryRootKey })
+      void queryClient.invalidateQueries({ queryKey: dailyConsistencyRootKey })
       registerDailyAwardObservation(
         completed.id,
         completed.awarded_materials,

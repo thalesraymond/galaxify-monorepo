@@ -92,6 +92,14 @@ export const routes: RouteObject[] = [
             ),
           },
           {
+            path: '/dailies/insights',
+            element: lazyRoute(() =>
+              import('@/features/dailies').then((module) => ({
+                default: module.DailyInsightsPage,
+              })),
+            ),
+          },
+          {
             path: '/dailies/history',
             element: lazyRoute(() =>
               import('@/features/dailies').then((module) => ({ default: module.DailyHistoryPage })),

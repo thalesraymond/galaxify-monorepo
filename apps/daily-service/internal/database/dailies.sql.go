@@ -143,6 +143,67 @@ func (q *Queries) GetDaily(ctx context.Context, arg GetDailyParams) (Daily, erro
 	return i, err
 }
 
+const getDailyConsistencySeries = `-- name: GetDailyConsistencySeries :many
+SELECT
+    to_char((due_date AT TIME ZONE $1::text)::date, 'YYYY-MM-DD')::text AS local_date,
+    COUNT(*) FILTER (WHERE status = 'COMPLETED')::int AS completed_count,
+    COUNT(*) FILTER (WHERE status = 'MISSED')::int AS missed_count,
+    COUNT(*) FILTER (WHERE status = 'SKIPPED')::int AS skipped_count
+FROM daily_history
+WHERE user_id = $2
+  AND due_date >= $3
+  AND due_date < $4
+  AND status IN ('COMPLETED', 'MISSED', 'SKIPPED')
+GROUP BY (due_date AT TIME ZONE $1::text)::date
+ORDER BY (due_date AT TIME ZONE $1::text)::date ASC
+`
+
+type GetDailyConsistencySeriesParams struct {
+	Tz     string
+	UserID pgtype.UUID
+	FromTs pgtype.Timestamptz
+	ToTs   pgtype.Timestamptz
+}
+
+type GetDailyConsistencySeriesRow struct {
+	LocalDate      string
+	CompletedCount int32
+	MissedCount    int32
+	SkippedCount   int32
+}
+
+// Aggregates resolved and paused Daily outcomes per local calendar day in the
+// caller's reporting IANA time zone over the half-open [from_ts, to_ts) window.
+func (q *Queries) GetDailyConsistencySeries(ctx context.Context, arg GetDailyConsistencySeriesParams) ([]GetDailyConsistencySeriesRow, error) {
+	rows, err := q.db.Query(ctx, getDailyConsistencySeries,
+		arg.Tz,
+		arg.UserID,
+		arg.FromTs,
+		arg.ToTs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetDailyConsistencySeriesRow
+	for rows.Next() {
+		var i GetDailyConsistencySeriesRow
+		if err := rows.Scan(
+			&i.LocalDate,
+			&i.CompletedCount,
+			&i.MissedCount,
+			&i.SkippedCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getDifficultyReward = `-- name: GetDifficultyReward :one
 SELECT difficulty, reward_materials, damage_amount FROM difficulty_rewards WHERE difficulty = $1
 `
@@ -152,6 +213,103 @@ func (q *Queries) GetDifficultyReward(ctx context.Context, difficulty string) (D
 	var i DifficultyReward
 	err := row.Scan(&i.Difficulty, &i.RewardMaterials, &i.DamageAmount)
 	return i, err
+}
+
+const getPerDailyConsistency = `-- name: GetPerDailyConsistency :many
+WITH window_rows AS (
+    SELECT dh.daily_id, dh.title, dh.status, dh.due_date, dh.archived_at, dh.id
+    FROM daily_history dh
+    WHERE dh.user_id = $1
+      AND dh.due_date >= $3
+      AND dh.due_date < $4
+      AND dh.status IN ('COMPLETED', 'MISSED', 'SKIPPED')
+),
+agg AS (
+    SELECT
+        wr.daily_id,
+        COUNT(*) FILTER (WHERE wr.status = 'COMPLETED')::int AS completed_count,
+        COUNT(*) FILTER (WHERE wr.status = 'MISSED')::int AS missed_count,
+        COUNT(*) FILTER (WHERE wr.status = 'SKIPPED')::int AS skipped_count
+    FROM window_rows wr
+    GROUP BY wr.daily_id
+),
+latest_titles AS (
+    SELECT DISTINCT ON (wr.daily_id)
+        wr.daily_id,
+        wr.title
+    FROM window_rows wr
+    ORDER BY wr.daily_id, wr.due_date DESC, wr.archived_at DESC, wr.id DESC
+)
+SELECT
+    agg.daily_id,
+    COALESCE(d.title, lt.title)::text AS title,
+    (d.id IS NULL)::boolean AS is_deleted,
+    agg.completed_count,
+    agg.missed_count,
+    agg.skipped_count
+FROM agg
+JOIN latest_titles lt ON lt.daily_id = agg.daily_id
+LEFT JOIN dailies d ON d.id = agg.daily_id AND d.user_id = $1
+ORDER BY
+    (agg.completed_count + agg.missed_count) DESC,
+    CASE
+        WHEN (agg.completed_count + agg.missed_count) > 0
+        THEN (agg.completed_count::double precision / (agg.completed_count + agg.missed_count)::double precision)
+        ELSE NULL
+    END ASC NULLS LAST,
+    agg.daily_id ASC
+LIMIT $2::int
+`
+
+type GetPerDailyConsistencyParams struct {
+	UserID   pgtype.UUID
+	MaxItems int32
+	FromTs   pgtype.Timestamptz
+	ToTs     pgtype.Timestamptz
+}
+
+type GetPerDailyConsistencyRow struct {
+	DailyID        pgtype.UUID
+	Title          string
+	IsDeleted      bool
+	CompletedCount int32
+	MissedCount    int32
+	SkippedCount   int32
+}
+
+// Aggregates outcomes per Daily inside the [from_ts, to_ts) window, resolving
+// the current title from dailies when active or the latest archived title when
+// deleted. Results are deterministically ordered and bounded by max_items.
+func (q *Queries) GetPerDailyConsistency(ctx context.Context, arg GetPerDailyConsistencyParams) ([]GetPerDailyConsistencyRow, error) {
+	rows, err := q.db.Query(ctx, getPerDailyConsistency,
+		arg.UserID,
+		arg.MaxItems,
+		arg.FromTs,
+		arg.ToTs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetPerDailyConsistencyRow
+	for rows.Next() {
+		var i GetPerDailyConsistencyRow
+		if err := rows.Scan(
+			&i.DailyID,
+			&i.Title,
+			&i.IsDeleted,
+			&i.CompletedCount,
+			&i.MissedCount,
+			&i.SkippedCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listDailies = `-- name: ListDailies :many
@@ -210,21 +368,27 @@ const listDailyHistory = `-- name: ListDailyHistory :many
 SELECT id, daily_id, user_id, title, description, difficulty, due_date, status, completed_at, missed_at, archived_at, time_zone FROM daily_history
 WHERE user_id = $1
   AND ($2::text IS NULL OR status = $2)
+  AND ($3::timestamptz IS NULL OR due_date >= $3)
+  AND ($4::timestamptz IS NULL OR due_date < $4)
+  AND ($5::uuid IS NULL OR daily_id = $5)
   AND (
-    $3::timestamptz IS NULL
+    $6::timestamptz IS NULL
     OR (due_date, archived_at, id) < (
-        $3::timestamptz,
-        $4::timestamptz,
-        $5::uuid
+        $6::timestamptz,
+        $7::timestamptz,
+        $8::uuid
     )
   )
 ORDER BY due_date DESC, archived_at DESC, id DESC
-LIMIT $6::int
+LIMIT $9::int
 `
 
 type ListDailyHistoryParams struct {
 	UserID           pgtype.UUID
 	Status           pgtype.Text
+	From             pgtype.Timestamptz
+	To               pgtype.Timestamptz
+	DailyID          pgtype.UUID
 	CursorDueDate    pgtype.Timestamptz
 	CursorArchivedAt pgtype.Timestamptz
 	CursorID         pgtype.UUID
@@ -238,6 +402,9 @@ func (q *Queries) ListDailyHistory(ctx context.Context, arg ListDailyHistoryPara
 	rows, err := q.db.Query(ctx, listDailyHistory,
 		arg.UserID,
 		arg.Status,
+		arg.From,
+		arg.To,
+		arg.DailyID,
 		arg.CursorDueDate,
 		arg.CursorArchivedAt,
 		arg.CursorID,

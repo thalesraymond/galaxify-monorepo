@@ -159,6 +159,52 @@ export type DailyHistoryPage = {
     next_cursor: string | null;
 };
 
+export type ConsistencyWindow = '7d' | '30d';
+
+export type ConsistencyDayPoint = {
+    /**
+     * Local calendar date (`YYYY-MM-DD`) in the reporting time zone.
+     */
+    date: string;
+    completed_count: number;
+    missed_count: number;
+    skipped_count: number;
+};
+
+export type PerDailyConsistency = {
+    daily_id: string;
+    title: string;
+    is_deleted: boolean;
+    completed_count: number;
+    missed_count: number;
+    skipped_count: number;
+    /**
+     * `completed_count / (completed_count + missed_count)`, or `null` when both are 0.
+     */
+    consistency_rate: number | null;
+};
+
+export type ConsistencySummary = {
+    window: ConsistencyWindow;
+    /**
+     * Explicit IANA reporting time zone used for window bounds and daily bucketing.
+     */
+    time_zone: string;
+    completed_count: number;
+    missed_count: number;
+    skipped_count: number;
+    /**
+     * `completed_count / (completed_count + missed_count)`, or `null` when both are 0.
+     */
+    consistency_rate: number | null;
+    daily_series: Array<ConsistencyDayPoint>;
+    per_daily: Array<PerDailyConsistency>;
+    /**
+     * True when more than 50 Dailies had activity in the window and `per_daily` was capped.
+     */
+    per_daily_truncated: boolean;
+};
+
 /**
  * Backend-owned reward and missed-hull-damage metadata for one tier.
  */
@@ -400,6 +446,18 @@ export type DailyHistoryData = {
          * Optional filter to return only history rows with the given outcome.
          */
         status?: DailyHistoryStatus;
+        /**
+         * Inclusive lower bound occurrence instant (RFC3339).
+         */
+        from?: string;
+        /**
+         * Exclusive upper bound occurrence instant (RFC3339); must be after `from` when both are supplied.
+         */
+        to?: string;
+        /**
+         * Optional Daily UUID filter. Valid UUIDs with no matching rows for the authenticated Player return an empty page.
+         */
+        daily_id?: string;
     };
     url: '/dailies/history';
 };
@@ -437,6 +495,62 @@ export type DailyHistoryResponses = {
 };
 
 export type DailyHistoryResponse = DailyHistoryResponses[keyof DailyHistoryResponses];
+
+export type DailyConsistencyData = {
+    body?: never;
+    headers?: {
+        /**
+         * Optional correlation ID; a UUID v4 is generated when absent.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Rolling evaluation window. Defaults to `30d`.
+         */
+        window?: ConsistencyWindow;
+        /**
+         * Explicit IANA reporting time zone. Defaults to `UTC`.
+         */
+        tz?: string;
+    };
+    url: '/dailies/consistency';
+};
+
+export type DailyConsistencyErrors = {
+    /**
+     * Request is not authenticated. Codes: AUTH_MISSING_HEADER, AUTH_INVALID_TOKEN, AUTH_MISSING_KID, AUTH_UNKNOWN_KID.
+     */
+    401: ErrorResponse;
+    /**
+     * Request validation failed. `details.field_errors` is populated; the malformed-JSON field is `body`.
+     */
+    422: ErrorResponse;
+    /**
+     * Unexpected server error. Code INTERNAL_ERROR.
+     */
+    500: ErrorResponse;
+    /**
+     * Service-specific retryable not-ready error while the Player's Daily state provisions. Code DAILY_PLAYER_NOT_READY; retry after provisioning.
+     */
+    503: ErrorResponse;
+    /**
+     * Any error not covered by a more specific response.
+     */
+    default: ErrorResponse;
+};
+
+export type DailyConsistencyError = DailyConsistencyErrors[keyof DailyConsistencyErrors];
+
+export type DailyConsistencyResponses = {
+    /**
+     * Rolling consistency summary.
+     */
+    200: ConsistencySummary;
+};
+
+export type DailyConsistencyResponse = DailyConsistencyResponses[keyof DailyConsistencyResponses];
 
 export type DailyDifficultiesData = {
     body?: never;
