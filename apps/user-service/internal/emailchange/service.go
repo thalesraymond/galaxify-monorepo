@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -161,12 +160,6 @@ func (s *Service) RequestChange(ctx context.Context, userID pgtype.UUID, current
 		return "", ErrSameEmail
 	}
 
-	if _, err := store.GetUserIDByNormalizedEmail(ctx, normalizedNew); err == nil {
-		return "", ErrEmailTaken
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return "", fmt.Errorf("check email uniqueness: %w", err)
-	}
-
 	recentTimes, err := store.ListRecentEmailChangeRequestTimesForUser(ctx, database.ListRecentEmailChangeRequestTimesForUserParams{
 		UserID:    userID,
 		CreatedAt: pgtype.Timestamptz{Time: now.Add(-ResendWindow), Valid: true},
@@ -174,8 +167,14 @@ func (s *Service) RequestChange(ctx context.Context, userID pgtype.UUID, current
 	if err != nil {
 		return "", fmt.Errorf("check email change rate limit: %w", err)
 	}
-	if rlErr := checkRateLimit(now, recentTimes); rlErr != nil {
-		return "", rlErr
+	if secs, limited := verification.CheckRateLimit(now, recentTimes, ResendCooldown, ResendWindow, ResendHourlyCap); limited {
+		return "", &RateLimitError{RetryAfterSeconds: secs}
+	}
+
+	if _, err := store.GetUserIDByNormalizedEmail(ctx, normalizedNew); err == nil {
+		return "", ErrEmailTaken
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("check email uniqueness: %w", err)
 	}
 
 	rawToken, tokenHash, err := generateTokenAndHash()
@@ -243,13 +242,6 @@ func (s *Service) Resend(ctx context.Context, userID pgtype.UUID) (string, error
 		return "", fmt.Errorf("lookup active email change request: %w", err)
 	}
 
-	normalizedNew := normalizeEmail(activeReq.NewEmail)
-	if existingID, err := store.GetUserIDByNormalizedEmail(ctx, normalizedNew); err == nil && existingID != userID {
-		return "", ErrEmailTaken
-	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", fmt.Errorf("check email uniqueness for resend: %w", err)
-	}
-
 	recentTimes, err := store.ListRecentEmailChangeRequestTimesForUser(ctx, database.ListRecentEmailChangeRequestTimesForUserParams{
 		UserID:    userID,
 		CreatedAt: pgtype.Timestamptz{Time: now.Add(-ResendWindow), Valid: true},
@@ -257,8 +249,15 @@ func (s *Service) Resend(ctx context.Context, userID pgtype.UUID) (string, error
 	if err != nil {
 		return "", fmt.Errorf("check email change resend rate limit: %w", err)
 	}
-	if rlErr := checkRateLimit(now, recentTimes); rlErr != nil {
-		return "", rlErr
+	if secs, limited := verification.CheckRateLimit(now, recentTimes, ResendCooldown, ResendWindow, ResendHourlyCap); limited {
+		return "", &RateLimitError{RetryAfterSeconds: secs}
+	}
+
+	normalizedNew := normalizeEmail(activeReq.NewEmail)
+	if existingID, err := store.GetUserIDByNormalizedEmail(ctx, normalizedNew); err == nil && existingID != userID {
+		return "", ErrEmailTaken
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("check email uniqueness for resend: %w", err)
 	}
 
 	rawToken, tokenHash, err := generateTokenAndHash()
@@ -431,7 +430,7 @@ func (s *Service) revokeOlderAfterResend(ctx context.Context, userID pgtype.UUID
 
 	tx, err := s.txStarter.Begin(revokeCtx)
 	if err != nil {
-		s.logger.Error("failed to begin revoke of superseded email change requests",
+		s.logger.ErrorContext(ctx, "failed to begin revoke of superseded email change requests",
 			"request_id", sharedhttp.RequestIDFromContext(ctx),
 			"user_id", sharedhttp.UUIDToString(userID),
 			"error", err,
@@ -481,7 +480,7 @@ func (s *Service) notifyPreviousAddress(ctx context.Context, userID pgtype.UUID,
 		ChangedAt: changedAt,
 	}); err != nil {
 		// Best-effort post-commit notice: never log email addresses, tokens, or URLs.
-		s.logger.Warn("previous email address notification failed",
+		s.logger.WarnContext(ctx, "previous email address notification failed",
 			"request_id", sharedhttp.RequestIDFromContext(ctx),
 			"user_id", sharedhttp.UUIDToString(userID),
 			"error", err,
@@ -494,43 +493,17 @@ func (s *Service) cleanupUnsentRequest(ctx context.Context, requestID int64, use
 	defer cancel()
 
 	if delErr := s.directStore.DeleteEmailChangeRequestByID(cleanupCtx, requestID); delErr != nil {
-		s.logger.Error("failed to delete unsent email change request",
+		s.logger.ErrorContext(ctx, "failed to delete unsent email change request",
 			"request_id", sharedhttp.RequestIDFromContext(ctx),
 			"user_id", sharedhttp.UUIDToString(userID),
 			"error", delErr,
 		)
 	}
-	s.logger.Error("email change confirmation delivery failed",
+	s.logger.ErrorContext(ctx, "email change confirmation delivery failed",
 		"request_id", sharedhttp.RequestIDFromContext(ctx),
 		"user_id", sharedhttp.UUIDToString(userID),
 		"error", sendErr,
 	)
-}
-
-func checkRateLimit(now time.Time, recentDesc []pgtype.Timestamptz) *RateLimitError {
-	if len(recentDesc) > 0 && recentDesc[0].Valid {
-		elapsed := now.Sub(recentDesc[0].Time)
-		if elapsed < ResendCooldown {
-			secs := int(math.Ceil((ResendCooldown - elapsed).Seconds()))
-			if secs < 1 {
-				secs = 1
-			}
-			return &RateLimitError{RetryAfterSeconds: secs}
-		}
-	}
-	if len(recentDesc) >= ResendHourlyCap {
-		oldest := recentDesc[ResendHourlyCap-1]
-		if oldest.Valid {
-			wait := ResendWindow - now.Sub(oldest.Time)
-			secs := int(math.Ceil(wait.Seconds()))
-			if secs < 1 {
-				secs = 1
-			}
-			return &RateLimitError{RetryAfterSeconds: secs}
-		}
-		return &RateLimitError{RetryAfterSeconds: int(ResendWindow.Seconds())}
-	}
-	return nil
 }
 
 func generateTokenAndHash() (rawToken, tokenHash string, err error) {

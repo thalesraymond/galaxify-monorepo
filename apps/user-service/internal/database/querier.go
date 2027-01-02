@@ -26,6 +26,7 @@ type Querier interface {
 	GetActiveSigningKeyForUpdate(ctx context.Context) (JwtKey, error)
 	GetEmailChangeRequestByHash(ctx context.Context, tokenHash string) (EmailChangeRequest, error)
 	GetEmailChangeRequestByHashForUpdate(ctx context.Context, tokenHash string) (EmailChangeRequest, error)
+	GetEmailVerificationTokenByHash(ctx context.Context, tokenHash string) (EmailVerificationToken, error)
 	GetEmailVerificationTokenByHashForUpdate(ctx context.Context, tokenHash string) (EmailVerificationToken, error)
 	GetRefreshTokenByToken(ctx context.Context, token string) (RefreshToken, error)
 	GetRefreshTokenByTokenForUpdate(ctx context.Context, token string) (RefreshToken, error)

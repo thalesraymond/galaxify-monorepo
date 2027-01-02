@@ -5,7 +5,7 @@ RETURNING *;
 
 -- name: GetUserByEmail :one
 SELECT * FROM users
-WHERE email = $1;
+WHERE LOWER(TRIM(email)) = $1;
 
 -- name: GetUserIDByNormalizedEmail :one
 SELECT id FROM users
@@ -13,7 +13,7 @@ WHERE LOWER(TRIM(email)) = $1;
 
 -- name: GetUserByEmailForUpdate :one
 SELECT * FROM users
-WHERE email = $1
+WHERE LOWER(TRIM(email)) = $1
 FOR UPDATE;
 
 -- name: GetUserByID :one

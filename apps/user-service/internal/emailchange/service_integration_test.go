@@ -584,3 +584,109 @@ func TestIntegration_ZeroTokenOrURLLeakageInLogs(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegration_ConfirmVsVerificationConfirmConcurrency_NoDeadlock(t *testing.T) {
+	t.Run("email-change confirm commits first then verification confirm is rejected without deadlock", func(t *testing.T) {
+		pool := pgtest.New(t, userSchemaDir)
+		db := database.New(pool)
+		user := seedUser(t, pool, "dl1-old@example.com", "dl1user", "secret123")
+
+		verifSink := mail.NewMemorySink()
+		verifSvc := verification.NewService(pool, func(tx pgx.Tx) verification.Store { return database.New(tx) }, db, verifSink, "http://localhost:5173", nil)
+		if err := verifSvc.IssueForSignup(t.Context(), user.ID, user.Email, user.Username); err != nil {
+			t.Fatal(err)
+		}
+		verifTok := extractToken(t, verifSink.Messages()[0].VerifyURL)
+
+		changeSink := mail.NewMemorySink()
+		changeSvc := newPgService(pool, db, changeSink, nil)
+		if _, err := changeSvc.RequestChange(t.Context(), user.ID, "secret123", "dl1-new@example.com"); err != nil {
+			t.Fatal(err)
+		}
+		changeTok := extractToken(t, changeSink.Messages()[0].VerifyURL)
+
+		gate := pgtest.NewCommitGate(pool, 1)
+		gatedChange := newPgService(gate, db, changeSink, nil)
+
+		changeErrCh := make(chan error, 1)
+		go func() {
+			_, err := gatedChange.Confirm(t.Context(), changeTok)
+			changeErrCh <- err
+		}()
+		<-gate.Reached()
+
+		verifErrCh := make(chan error, 1)
+		go func() {
+			verifErrCh <- verifSvc.Confirm(t.Context(), verifTok)
+		}()
+
+		gate.Release()
+
+		if err := <-changeErrCh; err != nil {
+			t.Fatalf("emailchange Confirm error = %v", err)
+		}
+		if err := <-verifErrCh; !errors.Is(err, verification.ErrTokenInvalid) {
+			t.Fatalf("verification Confirm after email-change = %v, want verification.ErrTokenInvalid", err)
+		}
+
+		updated, err := db.GetUserByID(t.Context(), user.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if updated.Email != "dl1-new@example.com" || !updated.EmailVerified {
+			t.Fatalf("unexpected user state: %+v", updated)
+		}
+	})
+
+	t.Run("verification confirm commits first then email-change confirm succeeds without deadlock", func(t *testing.T) {
+		pool := pgtest.New(t, userSchemaDir)
+		db := database.New(pool)
+		user := seedUser(t, pool, "dl2-old@example.com", "dl2user", "secret123")
+
+		verifSink := mail.NewMemorySink()
+		verifSvc := verification.NewService(pool, func(tx pgx.Tx) verification.Store { return database.New(tx) }, db, verifSink, "http://localhost:5173", nil)
+		if err := verifSvc.IssueForSignup(t.Context(), user.ID, user.Email, user.Username); err != nil {
+			t.Fatal(err)
+		}
+		verifTok := extractToken(t, verifSink.Messages()[0].VerifyURL)
+
+		changeSink := mail.NewMemorySink()
+		changeSvc := newPgService(pool, db, changeSink, nil)
+		if _, err := changeSvc.RequestChange(t.Context(), user.ID, "secret123", "dl2-new@example.com"); err != nil {
+			t.Fatal(err)
+		}
+		changeTok := extractToken(t, changeSink.Messages()[0].VerifyURL)
+
+		gate := pgtest.NewCommitGate(pool, 1)
+		gatedVerif := verification.NewService(gate, func(tx pgx.Tx) verification.Store { return database.New(tx) }, db, verifSink, "http://localhost:5173", nil)
+
+		verifErrCh := make(chan error, 1)
+		go func() {
+			verifErrCh <- gatedVerif.Confirm(t.Context(), verifTok)
+		}()
+		<-gate.Reached()
+
+		changeErrCh := make(chan error, 1)
+		go func() {
+			_, err := changeSvc.Confirm(t.Context(), changeTok)
+			changeErrCh <- err
+		}()
+
+		gate.Release()
+
+		if err := <-verifErrCh; err != nil {
+			t.Fatalf("verification Confirm error = %v", err)
+		}
+		if err := <-changeErrCh; err != nil {
+			t.Fatalf("emailchange Confirm error = %v", err)
+		}
+
+		updated, err := db.GetUserByID(t.Context(), user.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if updated.Email != "dl2-new@example.com" || !updated.EmailVerified {
+			t.Fatalf("unexpected user state: %+v", updated)
+		}
+	})
+}

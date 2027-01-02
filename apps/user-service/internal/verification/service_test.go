@@ -105,12 +105,16 @@ func (m *mockStore) InsertEmailVerificationToken(_ context.Context, arg database
 	return *row, nil
 }
 
-func (m *mockStore) GetEmailVerificationTokenByHashForUpdate(_ context.Context, tokenHash string) (database.EmailVerificationToken, error) {
+func (m *mockStore) GetEmailVerificationTokenByHash(_ context.Context, tokenHash string) (database.EmailVerificationToken, error) {
 	row, ok := m.tokens[tokenHash]
 	if !ok {
 		return database.EmailVerificationToken{}, pgx.ErrNoRows
 	}
 	return *row, nil
+}
+
+func (m *mockStore) GetEmailVerificationTokenByHashForUpdate(ctx context.Context, tokenHash string) (database.EmailVerificationToken, error) {
+	return m.GetEmailVerificationTokenByHash(ctx, tokenHash)
 }
 
 func (m *mockStore) ConsumeEmailVerificationToken(_ context.Context, id int64) error {

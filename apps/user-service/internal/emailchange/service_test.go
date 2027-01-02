@@ -349,6 +349,18 @@ func TestRequestChange_Errors_And_RateLimits(t *testing.T) {
 		}
 	})
 
+	t.Run("rate limit runs before email uniqueness check to prevent enumeration", func(t *testing.T) {
+		store := newMockStore(func() time.Time { return now }, baseUsers...)
+		store.recentTimes = []pgtype.Timestamptz{{Time: now.Add(-10 * time.Second), Valid: true}}
+		svc := NewService(&fakeTxStarter{}, func(pgx.Tx) Store { return store }, store, mail.NewMemorySink(), "http://localhost:5173", nil)
+		svc.now = func() time.Time { return now }
+		_, err := svc.RequestChange(context.Background(), userID, "secret123", "taken@example.com")
+		var rlErr *RateLimitError
+		if !errors.As(err, &rlErr) || rlErr.RetryAfterSeconds != 50 {
+			t.Fatalf("err = %v, want *RateLimitError(50) rather than ErrEmailTaken", err)
+		}
+	})
+
 	t.Run("hourly cap 5 per hour", func(t *testing.T) {
 		store := newMockStore(func() time.Time { return now }, baseUsers...)
 		store.recentTimes = []pgtype.Timestamptz{

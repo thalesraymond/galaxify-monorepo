@@ -23,7 +23,7 @@ func (q *Queries) DeleteUserByID(ctx context.Context, id pgtype.UUID) error {
 
 const getUserByEmail = `-- name: GetUserByEmail :one
 SELECT id, email, username, password_hash, created_at, updated_at, email_verified, email_verified_at FROM users
-WHERE email = $1
+WHERE LOWER(TRIM(email)) = $1
 `
 
 func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error) {
@@ -44,7 +44,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 
 const getUserByEmailForUpdate = `-- name: GetUserByEmailForUpdate :one
 SELECT id, email, username, password_hash, created_at, updated_at, email_verified, email_verified_at FROM users
-WHERE email = $1
+WHERE LOWER(TRIM(email)) = $1
 FOR UPDATE
 `
 
