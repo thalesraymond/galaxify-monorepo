@@ -27,6 +27,14 @@ export type DownstreamObservation<Facts = unknown, Meta = void> = {
   readonly onConflict?: ConflictPolicy | undefined
   /** Whether this observation holds balance-spending Ship/Expedition actions. */
   readonly gatesBalance?: boolean | undefined
+  /** Optional active-time schedule marks in ms; defaults to `[0, 1000, 2000, 4000, 8000]`. */
+  readonly marksMs?: readonly number[] | undefined
+  /**
+   * When true and `marksMs` has at least two marks, initial registration starts
+   * at mark index 1 (skipping the immediate read when the caller already holds
+   * a fresh response), while Player-initiated `retry()` still starts at index 0.
+   */
+  readonly deferInitialRead?: boolean | undefined
   /**
    * Fresh read; resolves only with facts from a successful read (never with
    * retained cache data after a failed refresh) and rejects on any failure.
@@ -256,6 +264,7 @@ type ObservationEntry = {
   meta: unknown
   onConflict: ConflictPolicy
   gatesBalance: boolean
+  marksMs: readonly number[]
   read: (signal: AbortSignal) => Promise<unknown>
   isSatisfied: (facts: unknown, meta: unknown) => boolean
   publish: ((facts: unknown, meta: unknown) => unknown) | undefined
@@ -394,6 +403,11 @@ export class DownstreamReconciliation {
       }
     }
 
+    const marksMs =
+      request.marksMs !== undefined && request.marksMs.length > 0
+        ? request.marksMs
+        : OBSERVATION_MARKS_MS
+    const initialMarkIndex = request.deferInitialRead === true && marksMs.length > 1 ? 1 : 0
     const entry: ObservationEntry = {
       key: request.key,
       id: request.id ?? request.key,
@@ -401,11 +415,12 @@ export class DownstreamReconciliation {
       meta: request.meta,
       onConflict: policy,
       gatesBalance,
+      marksMs,
       ...this.createHandlers(request),
       phase: 'updating',
       round: 1,
       elapsedMs: 0,
-      nextMarkIndex: 0,
+      nextMarkIndex: initialMarkIndex,
       reading: false,
       timer: undefined,
       readTimer: undefined,
@@ -542,6 +557,24 @@ export class DownstreamReconciliation {
     }
     this.notifyBalanceGateListeners()
     this.pump(entry)
+  }
+
+  /**
+   * Externally settles an observation (for example when another query read
+   * already confirmed the downstream transition), cancelling pending work,
+   * optionally updating scoped metadata, and retaining scoped entries.
+   */
+  public complete(key: string, meta?: unknown): void {
+    const entry = this.entries.get(key)
+    if (entry === undefined) {
+      return
+    }
+    this.cancelWork(entry)
+    entry.round += 1
+    if (meta !== undefined) {
+      entry.meta = meta
+    }
+    this.completeEntry(entry)
   }
 
   /** Retires an observation and removes any balance-gate hold for its key. */
@@ -864,15 +897,20 @@ export class DownstreamReconciliation {
     existing.id = request.id ?? request.key
     existing.scope = request.scope
     existing.meta = request.meta
+    const marksMs =
+      request.marksMs !== undefined && request.marksMs.length > 0
+        ? request.marksMs
+        : OBSERVATION_MARKS_MS
     existing.onConflict = policy
     existing.gatesBalance = gatesBalance
+    existing.marksMs = marksMs
     existing.read = handlers.read
     existing.isSatisfied = handlers.isSatisfied
     existing.publish = handlers.publish
     existing.phase = 'updating'
     existing.round += 1
     existing.elapsedMs = 0
-    existing.nextMarkIndex = 0
+    existing.nextMarkIndex = request.deferInitialRead === true && marksMs.length > 1 ? 1 : 0
     this.sessionSeenKeys.add(existing.key)
     if (existing.gatesBalance) {
       this.addBalanceGateKeyInternal(existing.key)
@@ -925,7 +963,7 @@ export class DownstreamReconciliation {
       this.scheduleTick(entry)
       return
     }
-    const mark = OBSERVATION_MARKS_MS[entry.nextMarkIndex]
+    const mark = entry.marksMs[entry.nextMarkIndex]
     if (mark === undefined) {
       this.expire(entry)
       return
@@ -983,7 +1021,7 @@ export class DownstreamReconciliation {
         this.notifyScopeListeners(entry.scope)
       }
     }
-    const nextIndex = OBSERVATION_MARKS_MS.findIndex((mark) => mark > entry.elapsedMs)
+    const nextIndex = entry.marksMs.findIndex((mark) => mark > entry.elapsedMs)
     if (nextIndex === -1) {
       this.expire(entry)
       return

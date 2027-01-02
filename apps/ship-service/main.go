@@ -125,35 +125,42 @@ func run(logger *slog.Logger) error {
 		}
 	}()
 
+	schemaValidator := events.DefaultSchemaValidator()
 	subscriber.On("user.created", consumer.NewUserCreatedHandler(
 		pool,
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 	subscriber.On("daily.completed", consumer.NewDailyCompletedHandler(
 		pool,
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 	subscriber.On("daily.missed", consumer.NewDailyMissedHandler(
 		pool,
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 	subscriber.On(events.ExpeditionFundingRequestedEventType, consumer.NewExpeditionFundingRequestedHandler(
 		pool,
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 	subscriber.On("expedition.launched", consumer.NewExpeditionLaunchedHandler(
 		pool,
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 	subscriber.On("expedition.completed", consumer.NewExpeditionCompletedHandler(
 		pool,
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 
 	if err := subscriber.Start(subCtx); err != nil {

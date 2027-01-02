@@ -24,6 +24,8 @@ export {
   createHealthyShip,
   createExpeditionQuote,
   createActiveExpedition,
+  createFundingPendingExpedition,
+  createFundingRejectedExpedition,
   createResolvedExpedition,
   createResolvedExpeditionHistory,
 } from './fixtures'

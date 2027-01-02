@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://galaxify.local/schemas/ship.status_updated.v1.json",
+  "title": "ship.status_updated v1 (legacy)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "user_id", "hull_health", "materials_balance"],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "hull_health": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "materials_balance": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    }
+  }
+}

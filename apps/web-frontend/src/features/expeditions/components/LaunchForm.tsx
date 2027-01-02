@@ -18,12 +18,18 @@ import {
 } from '@/shared/ui'
 
 import {
+  expeditionDetailQueryKeyFor,
+  expeditionHistoryQueryKey,
   expeditionQuoteQueryKeyFor,
   getExpeditionQuote,
   launchExpedition,
   type ExpeditionQuote,
 } from '../api/expeditionApi'
 import { currentExpeditionQueryKey, type CurrentExpedition } from '../api/useCurrentExpedition'
+import {
+  clearRejectedFundingNotices,
+  registerExpeditionFunding,
+} from '../lib/expeditionFundingObservation'
 import { registerLaunchDeduction } from '../lib/launchDeductionObservation'
 import { formatAbsoluteTime, formatPercentChance, formatResolveWindow } from './format'
 import styles from './launchForm.module.css'
@@ -32,7 +38,7 @@ const QUOTE_DEBOUNCE_MS = 250
 const NO_QUOTE_QUERY_KEY = ['expeditions', 'quote', 'disabled'] as const
 
 const BLOCKER_MESSAGES: Readonly<Record<string, string>> = {
-  EXPEDITION_ALREADY_ACTIVE: 'An Expedition is already in flight.',
+  EXPEDITION_ALREADY_ACTIVE: 'An Expedition is already active.',
   EXPEDITION_COOLDOWN: 'Expeditions are on cooldown right now.',
   EXPEDITION_INSUFFICIENT_MATERIALS: 'You do not have enough materials to invest that amount.',
 }
@@ -112,6 +118,14 @@ export function LaunchForm({ balance }: { balance: number | undefined }) {
     },
     onSuccess: (expedition, _materials, context) => {
       if (!context.session.isCurrent()) return
+      if (expedition.status === 'FUNDING_PENDING') {
+        clearRejectedFundingNotices()
+        registerExpeditionFunding(expedition, context.baseline, queryClient, transport)
+        queryClient.setQueryData(currentExpeditionQueryKey, { kind: 'current', expedition })
+        queryClient.setQueryData(expeditionDetailQueryKeyFor(expedition.id), expedition)
+        void queryClient.invalidateQueries({ queryKey: expeditionHistoryQueryKey })
+        return
+      }
       registerLaunchDeduction(expedition, context.baseline, queryClient, transport)
       queryClient.setQueryData(currentExpeditionQueryKey, { kind: 'current', expedition })
       void queryClient.invalidateQueries({ queryKey: currentExpeditionQueryKey })
@@ -186,7 +200,9 @@ export function LaunchForm({ balance }: { balance: number | undefined }) {
         setLaunchError({
           kind: 'conflict',
           message:
-            'An Expedition is already in flight. Review the updated facts below and launch again.',
+            freshCurrent.kind === 'current' && freshCurrent.expedition.status === 'FUNDING_PENDING'
+              ? 'An Expedition is already awaiting funding confirmation. Review the updated facts below.'
+              : 'An Expedition is already in flight. Review the updated facts below and launch again.',
         })
         return
       }

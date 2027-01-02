@@ -14,6 +14,10 @@ export const mockScenarioNames = [
   'expired-session',
   'service-outage',
   'delayed-propagation',
+  'funding_pending',
+  'funding_approved',
+  'funding_rejected',
+  'funding_delayed',
 ] as const
 
 export type MockScenarioName = (typeof mockScenarioNames)[number]

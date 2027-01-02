@@ -37,6 +37,8 @@ export const FIXED_EXPEDITION_IDS = {
   active: fixedUuid(2, 1),
   resolvedSuccess: fixedUuid(2, 2),
   resolvedFailure: fixedUuid(2, 3),
+  fundingPending: fixedUuid(2, 4),
+  fundingRejected: fixedUuid(2, 5),
 } as const
 
 export const FIXED_DIFFICULTY_METADATA: readonly DailyDifficulty[] = [
@@ -223,6 +225,43 @@ export function createActiveExpedition(overrides: Partial<Expedition> = {}): Exp
     resolve_at: isoAt(HOUR),
     status: 'IN_FLIGHT',
     created_at: isoAt(-30 * 60 * 1000),
+    ...overrides,
+  }
+}
+
+/**
+ * An Expedition awaiting authoritative Ship funding confirmation (`resolve_at`
+ * is null until `ship-service` confirms the debit).
+ */
+export function createFundingPendingExpedition(overrides: Partial<Expedition> = {}): Expedition {
+  return {
+    id: FIXED_EXPEDITION_IDS.fundingPending,
+    user_id: FIXED_USER_ID,
+    materials_invested: 40,
+    success_chance: 0.768,
+    resolve_at: null,
+    status: 'FUNDING_PENDING',
+    created_at: isoAt(-5 * 60 * 1000),
+    ...overrides,
+  }
+}
+
+/**
+ * A terminal funding-rejected Expedition (`resolve_at` remains null and no
+ * Ship materials were deducted).
+ */
+export function createFundingRejectedExpedition(
+  id: string = FIXED_EXPEDITION_IDS.fundingRejected,
+  overrides: Partial<Expedition> = {},
+): Expedition {
+  return {
+    id,
+    user_id: FIXED_USER_ID,
+    materials_invested: 40,
+    success_chance: 0.768,
+    resolve_at: null,
+    status: 'FUNDING_REJECTED',
+    created_at: isoAt(-10 * 60 * 1000),
     ...overrides,
   }
 }

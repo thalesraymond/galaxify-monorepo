@@ -1,48 +1,24 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { zExpeditionCurrentResponse } from '@/api/generated/expedition/zod.gen'
-import { isApiHttpError, type ApiHttpError, type ApiTransport } from '@/api/transport'
 import { useApiTransport } from '@/shared/api/TransportContext'
 import { useDownstreamSession } from '@/shared/reconciliation'
 
 import { boundedResolvePollMs } from '../components/polling'
+import {
+  completeExternalFundingApproval,
+  getExpeditionFundingExpectations,
+  resolveExternalFundingDisappearance,
+  useExpeditionFundingObservation,
+} from '../lib/expeditionFundingObservation'
 import { registerExpeditionReward } from '../lib/expeditionRewardObservation'
+import {
+  currentExpeditionQueryKey,
+  getCurrentExpedition,
+  type CurrentExpedition,
+} from './expeditionApi'
 
-export const currentExpeditionQueryKey = ['expeditions', 'current'] as const
-
-export type CurrentExpedition =
-  | {
-      readonly kind: 'current'
-      readonly expedition: Awaited<ReturnType<typeof zExpeditionCurrentResponse.parse>>
-    }
-  | { readonly kind: 'none' }
-  | { readonly kind: 'not_ready'; readonly error: ApiHttpError }
-
-export async function getCurrentExpedition(
-  transport: ApiTransport,
-  signal?: AbortSignal,
-): Promise<CurrentExpedition> {
-  try {
-    return {
-      kind: 'current',
-      expedition: await transport.request({
-        service: 'expedition',
-        path: '/expeditions/current',
-        response: zExpeditionCurrentResponse,
-        ...(signal === undefined ? {} : { signal }),
-      }),
-    }
-  } catch (error: unknown) {
-    if (isApiHttpError(error, 'EXPEDITION_NOT_FOUND')) {
-      return { kind: 'none' }
-    }
-    if (isApiHttpError(error, 'EXPEDITION_SHIP_STATE_NOT_READY')) {
-      return { kind: 'not_ready', error }
-    }
-    throw error
-  }
-}
+export { currentExpeditionQueryKey, getCurrentExpedition, type CurrentExpedition }
 
 type CurrentExpeditionMode = 'live-overview' | 'summary' | 'identity-only'
 
@@ -68,13 +44,42 @@ export function useCurrentExpedition(mode: CurrentExpeditionMode) {
     refetchInterval:
       mode === 'live-overview' ? (query) => currentPollInterval(query.state.data) : false,
   })
-  const discoverReward = mode !== 'identity-only'
+  const observeLifecycle = mode !== 'identity-only'
+  const prevCurrentRef = useRef<CurrentExpedition | undefined>(undefined)
+
+  useExpeditionFundingObservation(
+    query.data?.kind === 'current' ? query.data.expedition : undefined,
+    observeLifecycle,
+  )
 
   useEffect(() => {
-    if (discoverReward && session.isCurrent() && query.data?.kind === 'current') {
-      registerExpeditionReward(query.data.expedition, queryClient, transport)
+    const data = query.data
+    const prev = prevCurrentRef.current
+    prevCurrentRef.current = data
+    if (!observeLifecycle || !session.isCurrent()) {
+      return
     }
-  }, [discoverReward, query.data, queryClient, transport, session])
+    if (data?.kind === 'current') {
+      registerExpeditionReward(data.expedition, queryClient, transport)
+    }
+    if (
+      prev?.kind === 'current' &&
+      prev.expedition.status === 'FUNDING_PENDING' &&
+      data?.kind === 'current' &&
+      data.expedition.status === 'IN_FLIGHT'
+    ) {
+      completeExternalFundingApproval(data.expedition, queryClient, transport)
+    } else if (
+      prev?.kind === 'current' &&
+      prev.expedition.status === 'FUNDING_PENDING' &&
+      data?.kind === 'none'
+    ) {
+      const trackedId = prev.expedition.id
+      if (getExpeditionFundingExpectations().get(trackedId)?.outcome === undefined) {
+        void resolveExternalFundingDisappearance(trackedId, queryClient, transport, session)
+      }
+    }
+  }, [observeLifecycle, query.data, queryClient, transport, session])
 
   return query
 }

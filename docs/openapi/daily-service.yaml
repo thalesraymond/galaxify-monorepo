@@ -174,7 +174,7 @@ paths:
         `cursor` field error.
       tags: [dailies]
       x-implementation-status: implemented
-      x-ticket: "#150, #341"
+      x-ticket: "#150, #341, #350"
       security:
         - bearerAuth: []
       parameters:
@@ -200,6 +200,27 @@ paths:
           description: Optional filter to return only history rows with the given outcome.
           schema:
             $ref: "#/components/schemas/DailyHistoryStatus"
+        - name: from
+          in: query
+          required: false
+          description: Inclusive lower bound occurrence instant (RFC3339).
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Exclusive upper bound occurrence instant (RFC3339); must be after `from` when both are supplied.
+          schema:
+            type: string
+            format: date-time
+        - name: daily_id
+          in: query
+          required: false
+          description: Optional Daily UUID filter. Valid UUIDs with no matching rows for the authenticated Player return an empty page.
+          schema:
+            type: string
+            format: uuid
       responses:
         "200":
           description: One stable descending page of archived Daily outcomes.
@@ -281,6 +302,56 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DailyStreaksPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/DailyNotReady"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /dailies/consistency:
+    get:
+      operationId: dailyConsistency
+      summary: Return rolling consistency summary and per-day / per-Daily breakdown.
+      description: |
+        Computes read-time consistency (`completed / (completed + missed)`,
+        excluding `SKIPPED` and `PENDING` occurrences and including deleted
+        Dailies) over `[start_of_day(today - (N-1)d in tz), start_of_day(tomorrow in tz))`.
+        Emits exact `N` contiguous local calendar dates in `daily_series` even
+        across 23h/25h DST transitions and caps `per_daily` at 50 items.
+      tags: [dailies]
+      x-implementation-status: implemented
+      x-ticket: "#350"
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - name: window
+          in: query
+          required: false
+          description: Rolling evaluation window. Defaults to `30d`.
+          schema:
+            $ref: "#/components/schemas/ConsistencyWindow"
+        - name: tz
+          in: query
+          required: false
+          description: Explicit IANA reporting time zone. Defaults to `UTC`.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Rolling consistency summary.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsistencySummary"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "422":
@@ -917,6 +988,113 @@ components:
         next_cursor:
           type: [string, "null"]
           description: Opaque cursor for the next page; null on the final page.
+
+    ConsistencyWindow:
+      type: string
+      enum: ["7d", "30d"]
+
+    ConsistencyDayPoint:
+      type: object
+      required: [date, completed_count, missed_count, skipped_count]
+      additionalProperties: false
+      properties:
+        date:
+          type: string
+          format: date
+          description: Local calendar date (`YYYY-MM-DD`) in the reporting time zone.
+        completed_count:
+          type: integer
+          format: int32
+          minimum: 0
+        missed_count:
+          type: integer
+          format: int32
+          minimum: 0
+        skipped_count:
+          type: integer
+          format: int32
+          minimum: 0
+
+    PerDailyConsistency:
+      type: object
+      required:
+        [daily_id, title, is_deleted, completed_count, missed_count, skipped_count, consistency_rate]
+      additionalProperties: false
+      properties:
+        daily_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        is_deleted:
+          type: boolean
+        completed_count:
+          type: integer
+          format: int32
+          minimum: 0
+        missed_count:
+          type: integer
+          format: int32
+          minimum: 0
+        skipped_count:
+          type: integer
+          format: int32
+          minimum: 0
+        consistency_rate:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+          description: "`completed_count / (completed_count + missed_count)`, or `null` when both are 0."
+
+    ConsistencySummary:
+      type: object
+      required:
+        [
+          window,
+          time_zone,
+          completed_count,
+          missed_count,
+          skipped_count,
+          consistency_rate,
+          daily_series,
+          per_daily,
+          per_daily_truncated,
+        ]
+      additionalProperties: false
+      properties:
+        window:
+          $ref: "#/components/schemas/ConsistencyWindow"
+        time_zone:
+          type: string
+          description: Explicit IANA reporting time zone used for window bounds and daily bucketing.
+        completed_count:
+          type: integer
+          format: int32
+          minimum: 0
+        missed_count:
+          type: integer
+          format: int32
+          minimum: 0
+        skipped_count:
+          type: integer
+          format: int32
+          minimum: 0
+        consistency_rate:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+          description: "`completed_count / (completed_count + missed_count)`, or `null` when both are 0."
+        daily_series:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsistencyDayPoint"
+        per_daily:
+          type: array
+          items:
+            $ref: "#/components/schemas/PerDailyConsistency"
+        per_daily_truncated:
+          type: boolean
+          description: True when more than 50 Dailies had activity in the window and `per_daily` was capped.
 
     DailyDifficulty:
       type: object

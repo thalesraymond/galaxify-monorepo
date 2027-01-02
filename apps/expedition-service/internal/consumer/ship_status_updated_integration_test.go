@@ -77,7 +77,11 @@ func marshalEnvelope(t *testing.T, eventID uuid.UUID, eventType string, payload 
 func TestShipStatusUpdatedIntegration_NewerThenOlderAndEqualRevision(t *testing.T) {
 	pool := pgtest.New(t, expeditionSchemaDir)
 	storeFactory := func(tx pgx.Tx) events.IdempotencyStore { return database.New(tx) }
-	handler := consumer.NewShipStatusUpdatedHandler(pool, storeFactory)
+	handler := consumer.NewShipStatusUpdatedHandler(
+		pool,
+		storeFactory,
+		events.WithSchemaValidation(events.DefaultSchemaValidator()),
+	)
 
 	userID := uuid.New()
 
@@ -171,17 +175,20 @@ func TestShipStatusUpdatedIntegration_ConcurrentDeliveries(t *testing.T) {
 	storeFactory := func(tx pgx.Tx) events.IdempotencyStore { return database.New(tx) }
 
 	userID := uuid.New()
+	validator := events.DefaultSchemaValidator()
 	// Seed row first so both concurrent transactions contend on the existing row lock.
-	seedHandler := consumer.NewUserCreatedHandler(pool, storeFactory)
+	seedHandler := consumer.NewUserCreatedHandler(pool, storeFactory, events.WithSchemaValidation(validator))
 	if err := seedHandler(t.Context(), "user.created", marshalEnvelope(t, uuid.New(), "user.created", events.UserCreated{
-		Version: 1,
-		UserID:  userID.String(),
+		Version:  1,
+		UserID:   userID.String(),
+		Email:    "pilot@galaxify.io",
+		Username: "pilot",
 	})); err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
 
 	gate := pgtest.NewCommitGate(pool, 1)
-	gatedHandler := consumer.NewShipStatusUpdatedHandler(gate, storeFactory)
+	gatedHandler := consumer.NewShipStatusUpdatedHandler(gate, storeFactory, events.WithSchemaValidation(validator))
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
@@ -237,8 +244,9 @@ func TestShipStatusUpdatedIntegration_ConcurrentDeliveries(t *testing.T) {
 func TestShipStatusUpdatedIntegration_LegacyAndValidationAndBootstrapOrder(t *testing.T) {
 	pool := pgtest.New(t, expeditionSchemaDir)
 	storeFactory := func(tx pgx.Tx) events.IdempotencyStore { return database.New(tx) }
-	shipHandler := consumer.NewShipStatusUpdatedHandler(pool, storeFactory)
-	userHandler := consumer.NewUserCreatedHandler(pool, storeFactory)
+	validator := events.DefaultSchemaValidator()
+	shipHandler := consumer.NewShipStatusUpdatedHandler(pool, storeFactory, events.WithSchemaValidation(validator))
+	userHandler := consumer.NewUserCreatedHandler(pool, storeFactory, events.WithSchemaValidation(validator))
 
 	// Legacy v1 on uninitialized user: acknowledged, no cache row created, processed_events recorded.
 	v1User := uuid.New()
@@ -270,8 +278,10 @@ func TestShipStatusUpdatedIntegration_LegacyAndValidationAndBootstrapOrder(t *te
 		t.Fatalf("snapshot before user.created: %v", err)
 	}
 	if err := userHandler(t.Context(), "user.created", marshalEnvelope(t, uuid.New(), "user.created", events.UserCreated{
-		Version: 1,
-		UserID:  outOfOrderUser.String(),
+		Version:  1,
+		UserID:   outOfOrderUser.String(),
+		Email:    "delayed@galaxify.io",
+		Username: "delayed",
 	})); err != nil {
 		t.Fatalf("delayed user.created: %v", err)
 	}
@@ -283,30 +293,40 @@ func TestShipStatusUpdatedIntegration_LegacyAndValidationAndBootstrapOrder(t *te
 		t.Fatalf("delayed user.created overwrote snapshot: %+v", row)
 	}
 
-	// Invalid v2 payloads must fail without mutating cache or committing processed_events.
+	// Invalid v2 payloads must fail closed (NonRetryable) without mutating cache or committing processed_events.
 	invalidCases := []struct {
-		name    string
-		payload string
+		name       string
+		routingKey string
+		envVersion int
+		envType    string
+		payload    string
 	}{
-		{"missing_revision", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10}`, v1User)},
-		{"zero_revision", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":0}`, v1User)},
-		{"negative_revision", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":-3}`, v1User)},
-		{"fractional_revision", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":1.5}`, v1User)},
-		{"overflow_revision", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":9223372036854775808}`, v1User)},
-		{"unsupported_version_3", fmt.Sprintf(`{"version":3,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":1}`, v1User)},
+		{"missing_revision", "ship.status_updated", 1, "ship.status_updated", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10}`, v1User)},
+		{"zero_revision", "ship.status_updated", 1, "ship.status_updated", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":0}`, v1User)},
+		{"negative_revision", "ship.status_updated", 1, "ship.status_updated", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":-3}`, v1User)},
+		{"fractional_revision", "ship.status_updated", 1, "ship.status_updated", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":1.5}`, v1User)},
+		{"overflow_revision", "ship.status_updated", 1, "ship.status_updated", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":9223372036854775808}`, v1User)},
+		{"unsupported_version_3", "ship.status_updated", 1, "ship.status_updated", fmt.Sprintf(`{"version":3,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":1}`, v1User)},
+		{"unsupported_envelope_version_2", "ship.status_updated", 2, "ship.status_updated", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":1}`, v1User)},
+		{"mismatched_event_type", "ship.status_updated", 1, "user.deleted", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":1}`, v1User)},
+		{"unexpected_field", "ship.status_updated", 1, "ship.status_updated", fmt.Sprintf(`{"version":2,"user_id":%q,"hull_health":80,"materials_balance":10,"revision":1,"extra":true}`, v1User)},
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
 			evID := uuid.New()
 			envBytes, _ := json.Marshal(events.Envelope{
 				EventId:    evID.String(),
-				EventType:  "ship.status_updated",
+				EventType:  tc.envType,
 				OccurredAt: time.Now().UTC(),
-				Version:    1,
+				Version:    tc.envVersion,
 				Payload:    json.RawMessage(tc.payload),
 			})
-			if err := shipHandler(t.Context(), "ship.status_updated", envBytes); err == nil {
+			err := shipHandler(t.Context(), tc.routingKey, envBytes)
+			if err == nil {
 				t.Fatalf("%s: expected error, got nil", tc.name)
+			}
+			if events.IsRetryable(err) {
+				t.Fatalf("%s: expected NonRetryable error, got retryable: %v", tc.name, err)
 			}
 			if _, ok := readCacheRow(t, pool, v1User); ok {
 				t.Fatalf("%s: must not mutate cache", tc.name)

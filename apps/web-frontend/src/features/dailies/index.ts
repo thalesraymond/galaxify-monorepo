@@ -8,9 +8,13 @@ export { DailyHistoryPage, DailyInsightsPage, DailiesListPage, EditDailyPage, Ne
 export { dailyTabs } from './navigation'
 // API surface the Dashboard will compose when it renders today's Dailies.
 export {
+  browserTimeZone,
   completeDaily,
   createDaily,
+  dailyConsistencyQueryKey,
+  dailyConsistencyRootKey,
   dailyHistoryQueryKey,
+  dailyHistoryRootKey,
   dailyQueryKey,
   dailyStreaksQueryKey,
   dailyStreaksRootKey,
@@ -18,6 +22,7 @@ export {
   deleteDaily,
   difficultiesQueryKey,
   getDaily,
+  getDailyConsistency,
   listDailyHistory,
   listDailyStreaks,
   listDailies,
@@ -26,6 +31,7 @@ export {
 } from './api/dailyApi'
 export type {
   CreateDailyInput,
+  DailyConsistencyParams,
   DailyHistoryFilters,
   DailyListFilters,
   DailyStreaksFilters,

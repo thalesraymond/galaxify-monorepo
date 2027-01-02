@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://galaxify.local/schemas/expedition.funding_confirmed.v1.json",
+  "title": "expedition.funding_confirmed v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "expedition_id",
+    "user_id",
+    "materials_invested",
+    "hull_health",
+    "materials_balance"
+  ],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "expedition_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "materials_invested": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "hull_health": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "materials_balance": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    }
+  }
+}

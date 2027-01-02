@@ -22,6 +22,12 @@ import styles from './ExpeditionHistoryPage.module.css'
 const HISTORY_PAGE_SIZE = 10
 
 function outcomeBadge(expedition: Expedition) {
+  if (expedition.status === 'FUNDING_PENDING') {
+    return <StatusBadge label="Funding pending" status="updating" />
+  }
+  if (expedition.status === 'FUNDING_REJECTED') {
+    return <StatusBadge label="Funding rejected" status="error" />
+  }
   if (expedition.status === 'IN_FLIGHT') {
     return <span className={styles.inFlight}>In flight</span>
   }
@@ -89,7 +95,11 @@ export function ExpeditionHistoryPage() {
                     <span>{formatPercentChance(expedition.success_chance)} chance</span>
                     <span>
                       <time dateTime={expedition.created_at}>
-                        Launched {formatAbsoluteTime(expedition.created_at)}
+                        {expedition.status === 'FUNDING_PENDING' ||
+                        expedition.status === 'FUNDING_REJECTED'
+                          ? 'Requested'
+                          : 'Launched'}{' '}
+                        {formatAbsoluteTime(expedition.created_at)}
                       </time>
                     </span>
                     {expedition.resolved_at !== undefined ? (

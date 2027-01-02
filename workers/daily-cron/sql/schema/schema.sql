@@ -40,7 +40,11 @@ CREATE TABLE daily_history (
     archived_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Mirrors apps/daily-service/sql/schema/008_daily_history_streak_index.sql.
+-- Mirrors apps/daily-service/sql/schema/008_daily_history_consistency_idx.sql.
+CREATE INDEX daily_history_user_due_idx
+    ON daily_history (user_id, due_date DESC, archived_at DESC, id DESC);
+
+-- Mirrors apps/daily-service/sql/schema/009_daily_history_streak_index.sql.
 CREATE INDEX daily_history_user_daily_order_idx
     ON daily_history (user_id, daily_id, due_date ASC, archived_at ASC, id ASC);
 

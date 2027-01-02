@@ -6,6 +6,8 @@ import { useApiTransport } from '@/shared/api/TransportContext'
 
 import {
   dailiesQueryKey,
+  dailyConsistencyRootKey,
+  dailyHistoryRootKey,
   dailyQueryKey,
   dailyStreaksRootKey,
   deleteDaily,
@@ -68,6 +70,8 @@ export function useDailyManagement(
       )
       queryClient.removeQueries({ queryKey: dailyQueryKey(id) })
       void queryClient.invalidateQueries({ queryKey: listKey })
+      void queryClient.invalidateQueries({ queryKey: dailyHistoryRootKey })
+      void queryClient.invalidateQueries({ queryKey: dailyConsistencyRootKey })
       void queryClient.invalidateQueries({ queryKey: dailyStreaksRootKey })
     },
     onError: (error) => {

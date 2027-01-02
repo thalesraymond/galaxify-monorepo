@@ -1,5 +1,6 @@
 import {
   zDailyCompleteResponse,
+  zDailyConsistencyResponse,
   zDailyCreateResponse,
   zDailyDeleteResponse,
   zDailyDifficultiesResponse,
@@ -10,10 +11,13 @@ import {
   zDailyUpdateResponse,
 } from '@/api/generated/daily/zod.gen'
 import type {
+  ConsistencySummary,
+  ConsistencyWindow,
   Daily,
   DailyCompletion,
   DailyDifficulty,
   DailyHistoryPage,
+  DailyHistoryStatus,
   DailyStatus,
   DailyStreaksPage,
   Difficulty,
@@ -51,10 +55,20 @@ export type UpdateDailyInput = {
   readonly due_local_time?: string
 }
 
-/** Cursor-pagination filters for Daily History. */
+/** Cursor-pagination and bounded filters for Daily History. */
 export type DailyHistoryFilters = {
   readonly cursor?: string
   readonly limit?: number
+  readonly status?: DailyHistoryStatus
+  readonly from?: string
+  readonly to?: string
+  readonly daily_id?: string
+}
+
+/** Query parameters for the rolling consistency summary endpoint. */
+export type DailyConsistencyParams = {
+  readonly window?: ConsistencyWindow
+  readonly tz?: string
 }
 
 /** Query filters for per-Daily streaks computed on read. */
@@ -68,11 +82,30 @@ export const dailiesQueryKey = (filters: ApiQuery = {}) => ['dailies', filters] 
 
 export const dailyQueryKey = (id: string) => ['dailies', 'daily', id] as const
 
-/** History pages accumulate under one key; a cursor-bearing key is used by manual pagers. */
-export const dailyHistoryQueryKey = (cursor?: string) =>
-  cursor === undefined
-    ? (['dailies', 'history'] as const)
-    : (['dailies', 'history', cursor] as const)
+export const dailyHistoryRootKey = ['dailies', 'history'] as const
+
+export const dailyConsistencyRootKey = ['dailies', 'consistency'] as const
+
+/** History pages accumulate under one key per active filter set; a cursor-bearing string key is used by manual pagers. */
+export const dailyHistoryQueryKey = (
+  filterOrCursor?: string | Omit<DailyHistoryFilters, 'cursor' | 'limit'>,
+) => {
+  if (filterOrCursor === undefined) {
+    return dailyHistoryRootKey
+  }
+  if (typeof filterOrCursor === 'string') {
+    return ['dailies', 'history', filterOrCursor] as const
+  }
+  const hasFilters =
+    filterOrCursor.status !== undefined ||
+    filterOrCursor.from !== undefined ||
+    filterOrCursor.to !== undefined ||
+    filterOrCursor.daily_id !== undefined
+  return hasFilters ? (['dailies', 'history', filterOrCursor] as const) : dailyHistoryRootKey
+}
+
+export const dailyConsistencyQueryKey = (params: DailyConsistencyParams = {}) =>
+  ['dailies', 'consistency', params] as const
 
 export const dailyStreaksRootKey = ['dailies', 'streaks'] as const
 
@@ -128,7 +161,7 @@ export function createDaily(transport: ApiTransport, body: CreateDailyInput): Pr
   })
 }
 
-function browserTimeZone(): string {
+export function browserTimeZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
   } catch {
@@ -186,11 +219,42 @@ export function listDailyHistory(
   if (filters.limit !== undefined) {
     query.limit = filters.limit
   }
+  if (filters.status !== undefined) {
+    query.status = filters.status
+  }
+  if (filters.from !== undefined) {
+    query.from = filters.from
+  }
+  if (filters.to !== undefined) {
+    query.to = filters.to
+  }
+  if (filters.daily_id !== undefined) {
+    query.daily_id = filters.daily_id
+  }
   return transport.request({
     service: 'daily',
     path: '/dailies/history',
     query,
     response: zDailyHistoryResponse,
+    signal,
+  })
+}
+
+export function getDailyConsistency(
+  transport: ApiTransport,
+  params: DailyConsistencyParams = {},
+  signal?: AbortSignal,
+): Promise<ConsistencySummary> {
+  const query: MutableApiQuery = {}
+  if (params.window !== undefined) {
+    query.window = params.window
+  }
+  query.tz = params.tz ?? browserTimeZone()
+  return transport.request({
+    service: 'daily',
+    path: '/dailies/consistency',
+    query,
+    response: zDailyConsistencyResponse,
     signal,
   })
 }

@@ -41,6 +41,12 @@ var (
 	// ErrInvalidHistoryStatus indicates an unsupported Daily History status filter.
 	ErrInvalidHistoryStatus = errors.New("invalid daily history status")
 
+	// ErrInvalidDateRange indicates a [from, to) instant range where from is not before to.
+	ErrInvalidDateRange = errors.New("invalid date range: to must be after from")
+
+	// ErrInvalidConsistencyWindow indicates an unsupported consistency rolling window.
+	ErrInvalidConsistencyWindow = errors.New("invalid consistency window")
+
 	// ErrSafeOrbitAlreadyActive indicates Safe Orbit is already active for the Player.
 	ErrSafeOrbitAlreadyActive = errors.New("safe orbit already active")
 

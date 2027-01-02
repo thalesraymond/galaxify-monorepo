@@ -28,6 +28,7 @@ type dailyManager interface {
 	List(ctx context.Context, userID uuid.UUID, filter daily.ListFilter) ([]daily.Daily, error)
 	ListHistory(ctx context.Context, userID uuid.UUID, query daily.HistoryQuery) (daily.HistoryPage, error)
 	ListStreaks(ctx context.Context, userID uuid.UUID, query daily.StreaksQuery) (daily.StreaksPage, error)
+	Consistency(ctx context.Context, userID uuid.UUID, query daily.ConsistencyQuery) (daily.ConsistencySummary, error)
 	Update(ctx context.Context, userID, id uuid.UUID, input daily.UpdateInput) (daily.Daily, error)
 	Delete(ctx context.Context, userID, id uuid.UUID) error
 	Complete(ctx context.Context, userID, id uuid.UUID) (daily.Completion, error)
@@ -56,6 +57,7 @@ func (h *DailyHandler) RegisterDailyRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /dailies", h.authHandshake.RequireAuth(h.ListDailies))
 	mux.Handle("GET /dailies/history", h.authHandshake.RequireAuth(h.ListDailyHistory))
 	mux.Handle("GET /dailies/streaks", h.authHandshake.RequireAuth(h.ListDailyStreaks))
+	mux.Handle("GET /dailies/consistency", h.authHandshake.RequireAuth(h.GetConsistency))
 	mux.Handle("GET /dailies/difficulties", h.authHandshake.RequireAuth(h.ListDifficulties))
 	mux.Handle("GET /dailies/{id}", h.authHandshake.RequireAuth(h.GetDaily))
 	mux.Handle("PATCH /dailies/{id}", h.authHandshake.RequireAuth(h.UpdateDaily))
@@ -119,6 +121,35 @@ type dailyStreakResponse struct {
 type dailyStreaksPageResponse struct {
 	Items      []dailyStreakResponse `json:"items"`
 	NextCursor *string               `json:"next_cursor"`
+}
+
+type consistencyDayPointResponse struct {
+	Date           string `json:"date"`
+	CompletedCount int    `json:"completed_count"`
+	MissedCount    int    `json:"missed_count"`
+	SkippedCount   int    `json:"skipped_count"`
+}
+
+type perDailyConsistencyResponse struct {
+	DailyID         string   `json:"daily_id"`
+	Title           string   `json:"title"`
+	IsDeleted       bool     `json:"is_deleted"`
+	CompletedCount  int      `json:"completed_count"`
+	MissedCount     int      `json:"missed_count"`
+	SkippedCount    int      `json:"skipped_count"`
+	ConsistencyRate *float64 `json:"consistency_rate"`
+}
+
+type consistencySummaryResponse struct {
+	Window            string                        `json:"window"`
+	TimeZone          string                        `json:"time_zone"`
+	CompletedCount    int                           `json:"completed_count"`
+	MissedCount       int                           `json:"missed_count"`
+	SkippedCount      int                           `json:"skipped_count"`
+	ConsistencyRate   *float64                      `json:"consistency_rate"`
+	DailySeries       []consistencyDayPointResponse `json:"daily_series"`
+	PerDaily          []perDailyConsistencyResponse `json:"per_daily"`
+	PerDailyTruncated bool                          `json:"per_daily_truncated"`
 }
 
 // dailyDifficultyResponse is the on-the-wire shape for one difficulty's
@@ -322,16 +353,18 @@ func (h *DailyHandler) ListDailies(w http.ResponseWriter, r *http.Request, userI
 }
 
 // ListDailyHistory returns one stable descending page of the user's archived
-// daily outcomes. A request may carry a bounded `limit` and the opaque `cursor`
-// from a previous page's `next_cursor`.
+// daily outcomes. A request may carry a bounded `limit`, the opaque `cursor`
+// from a previous page's `next_cursor`, and optional `status`, `from`, `to`,
+// and `daily_id` filters.
 func (h *DailyHandler) ListDailyHistory(w http.ResponseWriter, r *http.Request, userID string) {
 	userUUID, ok := h.parseUserID(w, userID)
 	if !ok {
 		return
 	}
 
-	query := daily.HistoryQuery{Cursor: r.URL.Query().Get("cursor")}
-	if rawStatus := r.URL.Query().Get("status"); rawStatus != "" {
+	q := r.URL.Query()
+	query := daily.HistoryQuery{Cursor: q.Get("cursor")}
+	if rawStatus := q.Get("status"); rawStatus != "" {
 		s := daily.Status(rawStatus)
 		if !daily.IsValidHistoryStatus(s) {
 			sharedhttp.WriteValidationError(w, map[string]string{"status": "must be one of: COMPLETED, MISSED, SKIPPED"})
@@ -339,7 +372,40 @@ func (h *DailyHandler) ListDailyHistory(w http.ResponseWriter, r *http.Request, 
 		}
 		query.Status = &s
 	}
-	if raw := r.URL.Query().Get("limit"); raw != "" {
+	timeFieldErrors := make(map[string]string)
+	for _, pair := range []struct {
+		name   string
+		target **time.Time
+	}{
+		{name: "from", target: &query.From},
+		{name: "to", target: &query.To},
+	} {
+		if value := q.Get(pair.name); value != "" {
+			instant, err := time.Parse(time.RFC3339, value)
+			if err != nil {
+				timeFieldErrors[pair.name] = "must be a valid RFC3339 timestamp"
+				continue
+			}
+			*pair.target = &instant
+		}
+	}
+	if len(timeFieldErrors) > 0 {
+		sharedhttp.WriteValidationError(w, timeFieldErrors)
+		return
+	}
+	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
+		sharedhttp.WriteValidationError(w, map[string]string{"to": "must be after from"})
+		return
+	}
+	if rawDailyID := q.Get("daily_id"); rawDailyID != "" {
+		parsedDailyID, err := uuid.Parse(rawDailyID)
+		if err != nil {
+			sharedhttp.WriteValidationError(w, map[string]string{"daily_id": "invalid UUID"})
+			return
+		}
+		query.DailyID = &parsedDailyID
+	}
+	if raw := q.Get("limit"); raw != "" {
 		limit, ok := parsePageLimit(w, raw)
 		if !ok {
 			return
@@ -355,6 +421,10 @@ func (h *DailyHandler) ListDailyHistory(w http.ResponseWriter, r *http.Request, 
 		}
 		if errors.Is(err, daily.ErrInvalidHistoryStatus) {
 			sharedhttp.WriteValidationError(w, map[string]string{"status": "must be one of: COMPLETED, MISSED, SKIPPED"})
+			return
+		}
+		if errors.Is(err, daily.ErrInvalidDateRange) {
+			sharedhttp.WriteValidationError(w, map[string]string{"to": "must be after from"})
 			return
 		}
 		if errors.Is(err, daily.ErrPlayerNotReady) {
@@ -433,6 +503,58 @@ func (h *DailyHandler) ListDailyStreaks(w http.ResponseWriter, r *http.Request, 
 	}
 
 	sharedhttp.WriteJSON(w, http.StatusOK, resp)
+}
+
+// GetConsistency returns the authenticated Player's read-time rolling
+// consistency summary over 7d or 30d in the requested IANA time zone.
+func (h *DailyHandler) GetConsistency(w http.ResponseWriter, r *http.Request, userID string) {
+	userUUID, ok := h.parseUserID(w, userID)
+	if !ok {
+		return
+	}
+
+	q := r.URL.Query()
+	window := daily.ConsistencyWindow30d
+	if rawWindow := q.Get("window"); rawWindow != "" {
+		wVal := daily.ConsistencyWindow(rawWindow)
+		if !daily.IsValidConsistencyWindow(wVal) {
+			sharedhttp.WriteValidationError(w, map[string]string{"window": "must be one of: 7d, 30d"})
+			return
+		}
+		window = wVal
+	}
+
+	tz := "UTC"
+	if rawTZ := q.Get("tz"); rawTZ != "" {
+		if _, err := daily.LoadTimeZone(rawTZ); err != nil {
+			sharedhttp.WriteValidationError(w, map[string]string{"tz": "must be a valid IANA time zone"})
+			return
+		}
+		tz = rawTZ
+	}
+
+	summary, err := h.manager.Consistency(r.Context(), userUUID, daily.ConsistencyQuery{
+		Window:   window,
+		TimeZone: tz,
+	})
+	if err != nil {
+		if errors.Is(err, daily.ErrInvalidConsistencyWindow) {
+			sharedhttp.WriteValidationError(w, map[string]string{"window": "must be one of: 7d, 30d"})
+			return
+		}
+		if errors.Is(err, daily.ErrInvalidTimeZone) {
+			sharedhttp.WriteValidationError(w, map[string]string{"tz": "must be a valid IANA time zone"})
+			return
+		}
+		if errors.Is(err, daily.ErrPlayerNotReady) {
+			writePlayerNotReady(w)
+			return
+		}
+		sharedhttp.WriteInternal(w, r, err, h.logger)
+		return
+	}
+
+	sharedhttp.WriteJSON(w, http.StatusOK, consistencySummaryToResponse(summary))
 }
 
 // ListDifficulties returns the backend-owned reward and missed-damage metadata
@@ -891,4 +1013,39 @@ func formatLocalDeadline(dueDate time.Time, timeZone string) (string, string) {
 	}
 	local := dueDate.In(location)
 	return local.Format("2006-01-02"), local.Format("15:04")
+}
+
+func consistencySummaryToResponse(summary daily.ConsistencySummary) consistencySummaryResponse {
+	series := make([]consistencyDayPointResponse, len(summary.DailySeries))
+	for i, point := range summary.DailySeries {
+		series[i] = consistencyDayPointResponse{
+			Date:           point.Date,
+			CompletedCount: point.CompletedCount,
+			MissedCount:    point.MissedCount,
+			SkippedCount:   point.SkippedCount,
+		}
+	}
+	perDaily := make([]perDailyConsistencyResponse, len(summary.PerDaily))
+	for i, item := range summary.PerDaily {
+		perDaily[i] = perDailyConsistencyResponse{
+			DailyID:         item.DailyID.String(),
+			Title:           item.Title,
+			IsDeleted:       item.IsDeleted,
+			CompletedCount:  item.CompletedCount,
+			MissedCount:     item.MissedCount,
+			SkippedCount:    item.SkippedCount,
+			ConsistencyRate: item.ConsistencyRate,
+		}
+	}
+	return consistencySummaryResponse{
+		Window:            string(summary.Window),
+		TimeZone:          summary.TimeZone,
+		CompletedCount:    summary.CompletedCount,
+		MissedCount:       summary.MissedCount,
+		SkippedCount:      summary.SkippedCount,
+		ConsistencyRate:   summary.ConsistencyRate,
+		DailySeries:       series,
+		PerDaily:          perDaily,
+		PerDailyTruncated: summary.PerDailyTruncated,
+	}
 }

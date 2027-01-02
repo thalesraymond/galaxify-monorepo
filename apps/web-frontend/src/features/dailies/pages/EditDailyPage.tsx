@@ -6,7 +6,13 @@ import { useApiTransport } from '@/shared/api/TransportContext'
 import { Button, ContentSurface, Skeleton, StatusBadge, UnavailableState } from '@/shared/ui'
 import { PageHeader } from '@/shared/ui/PageHeader'
 
-import { dailyQueryKey, dailyStreaksRootKey, getDaily, updateDaily } from '../api/dailyApi'
+import {
+  dailyConsistencyRootKey,
+  dailyQueryKey,
+  dailyStreaksRootKey,
+  getDaily,
+  updateDaily,
+} from '../api/dailyApi'
 import { DailyForm, dailyRequestBody, type DailyFormValues } from '../components/DailyForm'
 import styles from './DailyFormPage.module.css'
 
@@ -116,6 +122,7 @@ export function EditDailyPage() {
           submitLabel="Save changes"
           onSubmit={async (values) => {
             const updated = await updateDaily(transport, daily.id, dailyRequestBody(values))
+            void queryClient.invalidateQueries({ queryKey: dailyConsistencyRootKey })
             void queryClient.invalidateQueries({ queryKey: dailyStreaksRootKey })
             return updated
           }}

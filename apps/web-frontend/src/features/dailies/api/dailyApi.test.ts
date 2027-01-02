@@ -13,6 +13,7 @@ import type { CreateDailyInput, DailyListFilters } from './dailyApi'
 import {
   completeDaily,
   createDaily,
+  dailyConsistencyQueryKey,
   dailyHistoryQueryKey,
   dailyQueryKey,
   dailyStreaksQueryKey,
@@ -21,6 +22,7 @@ import {
   difficultiesQueryKey,
   deleteDaily,
   getDaily,
+  getDailyConsistency,
   listDailyHistory,
   listDailyStreaks,
   listDailies,
@@ -180,6 +182,70 @@ describe('dailies API adapter', () => {
 
     await listDailyHistory(transport, { limit: 10 })
     expect(url).toBe('/api/daily/dailies/history?limit=10')
+  })
+
+  it('forwards status, from, to, and daily_id filters on Daily History', async () => {
+    let url = ''
+    const transport = new ApiTransport({
+      fetch: (input) => {
+        url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        return Promise.resolve(jsonResponse({ items: [], next_cursor: null }))
+      },
+    })
+    const filters = {
+      status: 'SKIPPED' as const,
+      from: '2026-01-01T00:00:00Z',
+      to: '2026-01-15T00:00:00Z',
+      daily_id: FIXED_DAILY_IDS.calibrate,
+    }
+
+    await listDailyHistory(transport, { ...filters, limit: 20 })
+    expect(url).toBe(
+      `/api/daily/dailies/history?limit=20&status=SKIPPED&from=2026-01-01T00%3A00%3A00Z&to=2026-01-15T00%3A00%3A00Z&daily_id=${FIXED_DAILY_IDS.calibrate}`,
+    )
+    expect(dailyHistoryQueryKey(filters)).toEqual(['dailies', 'history', filters])
+    expect(dailyHistoryQueryKey({})).toEqual(['dailies', 'history'])
+  })
+
+  it('fetches rolling consistency summaries with window and timezone', async () => {
+    let url = ''
+    const summary = {
+      window: '7d' as const,
+      time_zone: 'America/New_York',
+      completed_count: 4,
+      missed_count: 1,
+      skipped_count: 1,
+      consistency_rate: 0.8,
+      daily_series: [{ date: '2026-01-15', completed_count: 4, missed_count: 1, skipped_count: 1 }],
+      per_daily: [
+        {
+          daily_id: FIXED_DAILY_IDS.calibrate,
+          title: 'Calibrate sensors',
+          is_deleted: false,
+          completed_count: 4,
+          missed_count: 1,
+          skipped_count: 1,
+          consistency_rate: 0.8,
+        },
+      ],
+      per_daily_truncated: false,
+    }
+    const transport = new ApiTransport({
+      fetch: (input) => {
+        url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        return Promise.resolve(jsonResponse(summary))
+      },
+    })
+
+    await expect(
+      getDailyConsistency(transport, { window: '7d', tz: 'America/New_York' }),
+    ).resolves.toEqual(summary)
+    expect(url).toBe('/api/daily/dailies/consistency?window=7d&tz=America%2FNew_York')
+    expect(dailyConsistencyQueryKey({ window: '7d', tz: 'America/New_York' })).toEqual([
+      'dailies',
+      'consistency',
+      { window: '7d', tz: 'America/New_York' },
+    ])
   })
 
   it('lists difficulty metadata', async () => {
