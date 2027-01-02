@@ -39,7 +39,8 @@ for (const viewport of viewports) {
       .click()
     await expect(page).toHaveURL(/\/dailies\/insights$/)
     await expect(page.getByRole('heading', { level: 1, name: 'Daily insights' })).toBeVisible()
-    await expect(page.getByRole('heading', { name: 'Calibrate sensors' })).toBeVisible()
+    const streaks = page.getByRole('region', { name: 'Streaks' })
+    await expect(streaks.getByRole('heading', { name: 'Calibrate sensors' })).toBeVisible()
     await expectAccessibleReflow(page)
   })
 }
@@ -96,9 +97,10 @@ test('renders active, paused, and deleted streaks accessibly on /dailies/insight
     .getByRole('link', { name: 'Insights' })
     .click()
   await expect(page.getByRole('heading', { level: 1, name: 'Daily insights' })).toBeVisible()
-  await expect(page.getByText('Paused in Safe Orbit')).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Decommissioned radar' })).toBeVisible()
-  await expect(page.getByText('7 days')).toBeVisible()
+  const streaks = page.getByRole('region', { name: 'Streaks' })
+  await expect(streaks.getByText('Paused in Safe Orbit')).toBeVisible()
+  await expect(streaks.getByRole('heading', { name: 'Decommissioned radar' })).toBeVisible()
+  await expect(streaks.getByText('7 days')).toBeVisible()
   await expectAccessibleReflow(page)
 })
 

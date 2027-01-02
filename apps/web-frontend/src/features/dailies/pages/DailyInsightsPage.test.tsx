@@ -181,7 +181,9 @@ describe('/dailies/insights', () => {
     expect(within(perDaily).getByText('Retired morning check')).toBeInTheDocument()
     expect(within(perDaily).getByText('Deleted')).toBeInTheDocument()
     expect(within(perDaily).getByText('Calibrate sensors (renamed)')).toBeInTheDocument()
-    expect(within(perDaily).getByText(/Showing the top 50 Dailies by activity/i)).toBeInTheDocument()
+    expect(
+      within(perDaily).getByText(/Showing the top 50 Dailies by activity/i),
+    ).toBeInTheDocument()
   })
 
   it('shows supportive copy without a 0% badge when all outcomes were paused in Safe Orbit', async () => {
@@ -514,10 +516,10 @@ describe('/dailies/insights streaks', () => {
 
     await user.click(within(streaksSection).getByRole('button', { name: 'Load more' }))
     expect(await within(streaksSection).findByText('Could not load more streaks.')).toBeVisible()
+    expect(within(streaksSection).getByRole('heading', { name: 'First streak item' })).toBeVisible()
     expect(
-      within(streaksSection).getByRole('heading', { name: 'First streak item' }),
-    ).toBeVisible()
-    expect(within(streaksSection).queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument()
+      within(streaksSection).queryByRole('button', { name: 'Load more' }),
+    ).not.toBeInTheDocument()
 
     await user.click(
       within(streaksSection).getByRole('button', { name: 'Retry loading more streaks' }),
@@ -528,7 +530,9 @@ describe('/dailies/insights streaks', () => {
     expect(
       within(streaksSection).queryByText('Could not load more streaks.'),
     ).not.toBeInTheDocument()
-    expect(within(streaksSection).queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument()
+    expect(
+      within(streaksSection).queryByRole('button', { name: 'Load more' }),
+    ).not.toBeInTheDocument()
   })
 
   it('retains loaded streaks with stale notice on refetch failure and recovers via Retry', async () => {
