@@ -153,3 +153,17 @@
 .pendingResult p {
   margin: 0;
 }
+
+.fundingCopy {
+  margin: var(--space-3) 0 var(--space-4);
+  color: var(--color-muted);
+  max-width: 65ch;
+}
+
+.fundingActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}

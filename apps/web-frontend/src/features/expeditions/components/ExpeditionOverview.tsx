@@ -8,21 +8,30 @@ import { Skeleton, UnavailableState } from '@/shared/ui'
 
 import type { Expedition } from '../api/expeditionApi'
 import { useCurrentExpedition, type CurrentExpedition } from '../api/useCurrentExpedition'
+import {
+  dismissRejectedFunding,
+  findRejectedFundingExpedition,
+  useExpeditionFundingExpectations,
+} from '../lib/expeditionFundingObservation'
 import { PendingExpeditionRewards } from './ExpeditionRewardSync'
 import { ExpeditionProgress } from './ExpeditionProgress'
+import { FundingPendingPanel } from './FundingPendingPanel'
+import { FundingRejectedPanel } from './FundingRejectedPanel'
 import { LaunchForm } from './LaunchForm'
 import { PreparingPanel, ResultPanel } from './ResultPanel'
 import { StaleNotice } from './StaleNotice'
 import styles from './overview.module.css'
 
 /**
- * `/expeditions` — mutually exclusive launch vs in-flight state driven by the
- * authoritative current Expedition, with bounded Ship reconciliation on launch
- * and at resolution (§5.6, §3.4) and stale-refresh labeling (§3.2).
+ * `/expeditions` — mutually exclusive launch, funding-pending, and in-flight
+ * states driven by the authoritative current Expedition, with bounded Ship
+ * reconciliation on launch confirmation and at resolution (§5.6, §3.4) and
+ * stale-refresh labeling (§3.2).
  */
 export function ExpeditionOverview() {
   const transport = useApiTransport()
   const currentQuery = useCurrentExpedition('live-overview')
+  const fundingExpectations = useExpeditionFundingExpectations()
   const shipQuery = useQuery({
     queryKey: shipQueryKey,
     queryFn: ({ signal }) => getShip(transport, signal),
@@ -46,8 +55,10 @@ export function ExpeditionOverview() {
       data?.kind === 'none'
     ) {
       setResolved(prev.expedition)
+    } else if (data?.kind === 'current') {
+      setResolved(undefined)
     }
-  }, [currentQuery.data, shipQuery.data])
+  }, [currentQuery.data])
 
   const currentStale = currentQuery.isRefetchError
 
@@ -77,6 +88,21 @@ export function ExpeditionOverview() {
     )
   }
   if (current.kind === 'current') {
+    if (current.expedition.status === 'FUNDING_PENDING') {
+      return (
+        <div className={styles.overview}>
+          {currentStale ? (
+            <StaleNotice
+              onRetry={() => {
+                void currentQuery.refetch()
+              }}
+            />
+          ) : null}
+          <FundingPendingPanel expedition={current.expedition} variant="overview" />
+          <PendingExpeditionRewards />
+        </div>
+      )
+    }
     if (current.expedition.status === 'IN_FLIGHT') {
       return (
         <div className={styles.overview}>
@@ -89,6 +115,15 @@ export function ExpeditionOverview() {
           ) : null}
           <ExpeditionProgress expedition={current.expedition} showLinks />
           <PendingExpeditionRewards />
+        </div>
+      )
+    }
+    if (current.expedition.status === 'FUNDING_REJECTED') {
+      return (
+        <div className={styles.overview}>
+          <FundingRejectedPanel expedition={current.expedition} variant="overview" />
+          <PendingExpeditionRewards />
+          <LaunchForm balance={balance} />
         </div>
       )
     }
@@ -106,6 +141,8 @@ export function ExpeditionOverview() {
     )
   }
 
+  const rejected = findRejectedFundingExpedition(fundingExpectations)
+
   // No Expedition is current.
   return (
     <div className={styles.overview}>
@@ -113,6 +150,15 @@ export function ExpeditionOverview() {
         <StaleNotice
           onRetry={() => {
             void currentQuery.refetch()
+          }}
+        />
+      ) : null}
+      {rejected !== undefined ? (
+        <FundingRejectedPanel
+          expedition={rejected}
+          variant="overview"
+          onDismiss={() => {
+            dismissRejectedFunding(rejected.id)
           }}
         />
       ) : null}

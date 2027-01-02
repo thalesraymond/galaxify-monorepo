@@ -8,6 +8,8 @@ import {
   FIXED_EXPEDITION_IDS,
   FIXED_MOCK_EPOCH_MS,
   ManualMockScheduler,
+  createFundingPendingExpedition,
+  createFundingRejectedExpedition,
   createMockTestServer,
   createResolvedExpedition,
   fixedUuid,
@@ -197,5 +199,24 @@ describe('Expedition history', () => {
     // Rows come straight from the stable query key's cache — no re-request.
     expect(screen.getAllByRole('link', { name: /Success|Failed/ })).toHaveLength(12)
     expect(listCalls).toBe(callsAfterLoad)
+  })
+
+  it('renders FUNDING_PENDING and FUNDING_REJECTED rows cleanly with null resolve_at', async () => {
+    const pending = createFundingPendingExpedition()
+    const rejected = createFundingRejectedExpedition()
+    server.server.use(
+      http.get('/api/expedition/expeditions', () => HttpResponse.json([pending, rejected])),
+    )
+    await renderHistory()
+
+    const pendingRow = await screen.findByRole('link', { name: /Funding pending/ })
+    expect(pendingRow).toHaveAttribute('href', `/expeditions/${pending.id}`)
+    expect(pendingRow.textContent).toMatch(/Requested/)
+    expect(pendingRow.textContent).not.toMatch(/Success|Failed/)
+
+    const rejectedRow = screen.getByRole('link', { name: /Funding rejected/ })
+    expect(rejectedRow).toHaveAttribute('href', `/expeditions/${rejected.id}`)
+    expect(rejectedRow.textContent).toMatch(/Requested/)
+    expect(rejectedRow.textContent).not.toMatch(/Success|Failed|Resolved/)
   })
 })

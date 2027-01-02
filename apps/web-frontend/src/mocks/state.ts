@@ -35,6 +35,9 @@ export type MockMutationTimestamps = {
   shipRepairedAt: number | null
   expeditionLaunchedAt: number | null
   expeditionDeduction: number
+  expeditionFundingId: string | null
+  expeditionFundingRequestedAt: number | null
+  expeditionFundingMaterials: number
   expeditionResolvedAt: number | null
   expeditionReward: number
 }
@@ -64,6 +67,9 @@ export function createEmptyMockMutations(): MockMutationTimestamps {
     shipRepairedAt: null,
     expeditionLaunchedAt: null,
     expeditionDeduction: 0,
+    expeditionFundingId: null,
+    expeditionFundingRequestedAt: null,
+    expeditionFundingMaterials: 0,
     expeditionResolvedAt: null,
     expeditionReward: 0,
   }

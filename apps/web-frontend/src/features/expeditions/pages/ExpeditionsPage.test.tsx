@@ -7,8 +7,10 @@ import type { QueryClient } from '@tanstack/react-query'
 
 import { zExpeditionLaunchBody } from '@/api/generated/expedition/zod.gen'
 import { createQueryClient } from '@/app/queryClient'
+import { SESSION_REFRESH_STORAGE_KEY } from '@/features/auth'
 import { shipQueryKey } from '@/features/ship'
 import {
+  FIXED_EXPEDITION_IDS,
   FIXED_MOCK_EPOCH_MS,
   ManualMockScheduler,
   createMockTestServer,
@@ -1096,6 +1098,254 @@ describe('Expeditions overview — in flight and resolution', () => {
       'the refresh to recover',
     )
     expect(screen.getByText('Expedition in flight')).toBeInTheDocument()
+  })
+})
+
+describe('Expeditions overview — funding lifecycle', () => {
+  it('renders funding_pending cleanly, hides LaunchForm, and withholds premature Ship deduction', async () => {
+    server.reset('funding_pending')
+    await seedAuthenticatedSession()
+    await renderOverviewFake()
+
+    await advanceUntil(
+      () => screen.queryByRole('heading', { name: 'Expedition funding pending' }) !== null,
+      'the funding pending panel',
+    )
+    expect(screen.getByText('Funding pending…')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Launch an Expedition' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Expedition in flight' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Time remaining:/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Resolves at/)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'View Expedition detail' })).toHaveAttribute(
+      'href',
+      `/expeditions/${FIXED_EXPEDITION_IDS.fundingPending}`,
+    )
+    // Ship balance stays confirmed at 250 with no premature Updating… sync.
+    expect(
+      within(screen.getByRole('region', { name: 'Materials' })).getByText('250'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Updating…')).not.toBeInTheDocument()
+  })
+
+  it('transitions funding_approved from FUNDING_PENDING to IN_FLIGHT and reconciles Ship debit without replaying launch', async () => {
+    let launchCalls = 0
+    server.reset('funding_approved')
+    server.server.use(
+      http.post('/api/expedition/expeditions/launch', () => {
+        launchCalls += 1
+      }),
+    )
+    await seedAuthenticatedSession()
+    await renderOverviewFake()
+
+    await advanceUntil(() => screen.queryByText('You have 250 materials') !== null, 'balance')
+    changeInvestment('40')
+    await advanceUntil(() => screen.queryByText('Ready to launch.') !== null, 'quote')
+    fireEvent.click(screen.getByRole('button', { name: 'Launch Expedition' }))
+
+    await advanceUntil(
+      () => screen.queryByRole('heading', { name: 'Expedition funding pending' }) !== null,
+      'the pending funding state',
+    )
+    expect(launchCalls).toBe(1)
+    expect(screen.getByText('Funding pending…')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Launch an Expedition' })).not.toBeInTheDocument()
+    // Ship is not debited yet and no premature deduction Updating… appears.
+    expect(
+      within(screen.getByRole('region', { name: 'Materials' })).getByText('250'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Updating…')).not.toBeInTheDocument()
+
+    // Confirm funding on the mock backend and advance to the 2s poll.
+    scheduler.advance(2_000)
+    await advanceFakeTime(2_100)
+    await advanceUntil(
+      () => screen.queryByRole('heading', { name: 'Expedition in flight' }) !== null,
+      'the confirmed in-flight expedition',
+    )
+    await advanceUntil(
+      () =>
+        within(screen.getByRole('region', { name: 'Materials' })).queryByText('210') !== null &&
+        screen.queryByText('Updating…') === null,
+      'the authoritative debited Ship balance',
+    )
+    expect(screen.getByText(/Time remaining:/)).toBeInTheDocument()
+    expect(launchCalls).toBe(1)
+  })
+
+  it('transitions funding_rejected to a terminal recovery banner, preserves Ship balance, and resets cleanly on reload', async () => {
+    let launchCalls = 0
+    server.reset('funding_rejected')
+    server.server.use(
+      http.post('/api/expedition/expeditions/launch', () => {
+        launchCalls += 1
+      }),
+    )
+    await seedAuthenticatedSession()
+    await renderOverviewFake()
+
+    await advanceUntil(() => screen.queryByText('You have 250 materials') !== null, 'balance')
+    changeInvestment('40')
+    await advanceUntil(() => screen.queryByText('Ready to launch.') !== null, 'quote')
+    fireEvent.click(screen.getByRole('button', { name: 'Launch Expedition' }))
+
+    await advanceUntil(
+      () => screen.queryByRole('heading', { name: 'Expedition funding pending' }) !== null,
+      'the pending funding state',
+    )
+    expect(launchCalls).toBe(1)
+
+    scheduler.advance(2_000)
+    await advanceFakeTime(2_100)
+    await advanceUntil(
+      () => screen.queryByRole('heading', { name: 'Expedition funding rejected' }) !== null,
+      'the terminal rejection banner',
+    )
+    const rejectionPanel = screen.getByRole('region', { name: 'Expedition funding rejected' })
+    expect(within(rejectionPanel).getByText('Funding rejected')).toBeInTheDocument()
+    expect(
+      within(rejectionPanel).getByText(/Your Ship did not have enough materials/),
+    ).toBeInTheDocument()
+    // LaunchForm is restored for explicit player-initiated retry; launch was never replayed.
+    expect(screen.getByRole('heading', { name: 'Launch an Expedition' })).toBeInTheDocument()
+    expect(
+      within(screen.getByRole('region', { name: 'Materials' })).getByText('250'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Updating…')).not.toBeInTheDocument()
+    expect(launchCalls).toBe(1)
+
+    // Dismissing clears the banner while leaving LaunchForm ready.
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(
+      screen.queryByRole('heading', { name: 'Expedition funding rejected' }),
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Launch an Expedition' })).toBeInTheDocument()
+
+    // Simulate a full page reload (fresh session store and QueryClient):
+    // LaunchForm renders normally with no stale rejection banner.
+    act(() => {
+      clearDownstreamObservations()
+    })
+    const freshClient = createQueryClient()
+    renderExpeditionRoute('/expeditions', freshClient)
+    await advanceUntil(
+      () => screen.getAllByRole('heading', { name: 'Launch an Expedition' }).length >= 1,
+      'the reloaded launch form',
+    )
+    expect(
+      screen.queryByRole('heading', { name: 'Expedition funding rejected' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('pauses funding_delayed polling when hidden, expires after 30s active time, and recovers via manual Check status', async () => {
+    let launchCalls = 0
+    server.reset('funding_delayed')
+    server.server.use(
+      http.post('/api/expedition/expeditions/launch', () => {
+        launchCalls += 1
+      }),
+    )
+    await seedAuthenticatedSession()
+    await renderOverviewFake()
+
+    await advanceUntil(() => screen.queryByText('You have 250 materials') !== null, 'balance')
+    changeInvestment('40')
+    await advanceUntil(() => screen.queryByText('Ready to launch.') !== null, 'quote')
+    fireEvent.click(screen.getByRole('button', { name: 'Launch Expedition' }))
+
+    await advanceUntil(
+      () => screen.queryByRole('heading', { name: 'Expedition funding pending' }) !== null,
+      'the pending funding state',
+    )
+
+    // Hidden tab does not burn the 30s active budget.
+    setVisibility(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await advanceFakeTime(40_000)
+    expect(screen.getByText('Funding pending…')).toBeInTheDocument()
+    expect(screen.queryByText('Update delayed')).not.toBeInTheDocument()
+
+    // Visible tab burns the 30s active budget and falls back to Update delayed + Check status.
+    setVisibility(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await advanceFakeTime(31_000)
+    expect(screen.getByText('Update delayed')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Check status' })).toBeInTheDocument()
+    expect(launchCalls).toBe(1)
+
+    // Once funding settles, manual Check status observes IN_FLIGHT without replaying launch.
+    scheduler.advance(5 * 60 * 1000 + 1)
+    fireEvent.click(screen.getByRole('button', { name: 'Check status' }))
+    await advanceUntil(
+      () => screen.queryByRole('heading', { name: 'Expedition in flight' }) !== null,
+      'the confirmed expedition after Check status',
+    )
+    await advanceUntil(
+      () => within(screen.getByRole('region', { name: 'Materials' })).queryByText('210') !== null,
+      'the debited Ship balance',
+    )
+    expect(launchCalls).toBe(1)
+  })
+
+  it('invalidates cached Expedition history and seeds detail when launching into FUNDING_PENDING', async () => {
+    server.reset('funding_delayed')
+    await seedAuthenticatedSession()
+    await renderOverviewFake()
+
+    // Populate the history query cache before launching.
+    fireEvent.click(screen.getByRole('link', { name: 'History' }))
+    await advanceUntil(
+      () => screen.queryByRole('heading', { level: 1, name: 'Expedition history' }) !== null,
+      'initial history page',
+    )
+    expect(screen.queryByText('Funding pending')).not.toBeInTheDocument()
+
+    // Launch into FUNDING_PENDING on Overview.
+    fireEvent.click(screen.getByRole('link', { name: 'Overview' }))
+    await advanceUntil(() => screen.queryByText('You have 250 materials') !== null, 'balance')
+    changeInvestment('40')
+    await advanceUntil(() => screen.queryByText('Ready to launch.') !== null, 'quote')
+    fireEvent.click(screen.getByRole('button', { name: 'Launch Expedition' }))
+    await advanceUntil(
+      () => screen.queryByRole('heading', { name: 'Expedition funding pending' }) !== null,
+      'funding pending panel',
+    )
+
+    // Navigating immediately to History must show the newly launched FUNDING_PENDING row.
+    fireEvent.click(screen.getByRole('link', { name: 'View history' }))
+    await advanceUntil(
+      () => screen.queryByRole('link', { name: /Funding pending/ }) !== null,
+      'refreshed history with funding pending row',
+    )
+    expect(screen.getByRole('link', { name: /Funding pending/ })).toBeInTheDocument()
+  })
+
+  it('cancels pending funding polls and clears funding state on logout', async () => {
+    let currentCalls = 0
+    server.reset('funding_pending')
+    server.server.use(
+      http.get('/api/expedition/expeditions/current', () => {
+        currentCalls += 1
+      }),
+    )
+    await seedAuthenticatedSession()
+    await renderOverviewFake()
+
+    await advanceUntil(
+      () => screen.queryByRole('heading', { name: 'Expedition funding pending' }) !== null,
+      'the funding pending panel',
+    )
+    const callsBeforeLogout = currentCalls
+
+    fireEvent.click(screen.getByRole('button', { name: 'Account' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Log out' }))
+    await advanceUntil(
+      () => window.localStorage.getItem(SESSION_REFRESH_STORAGE_KEY) === null,
+      'logout completion',
+    )
+
+    await advanceFakeTime(20_000)
+    expect(currentCalls).toBe(callsBeforeLogout)
   })
 })
 
