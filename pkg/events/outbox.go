@@ -103,26 +103,55 @@ func (batch *sqlOutboxBatch[T]) Rollback(ctx context.Context) error { return bat
 // OutboxBatchStarter begins a transaction used to claim an outbox batch.
 type OutboxBatchStarter func(context.Context) (OutboxBatch, error)
 
-// OutboxDrainer publishes bounded batches from service-owned transactional outboxes.
-type OutboxDrainer struct {
-	mu         sync.Mutex
-	beginBatch OutboxBatchStarter
-	publisher  EventPublisher
-	logger     *slog.Logger
+// OutboxDrainerOption configures an OutboxDrainer.
+type OutboxDrainerOption func(*OutboxDrainer)
+
+// WithDrainerServiceName sets the low-cardinality service label attached to
+// outbox publish duration and failure metrics. Defaults to "unknown" when unset.
+func WithDrainerServiceName(name string) OutboxDrainerOption {
+	return func(d *OutboxDrainer) {
+		d.serviceName = normalizeServiceLabel(name)
+	}
 }
 
-// NewOutboxDrainer creates an HTTP-triggered outbox drainer.
-func NewOutboxDrainer(beginBatch OutboxBatchStarter, publisher EventPublisher, logger *slog.Logger) *OutboxDrainer {
+// OutboxDrainer publishes bounded batches from service-owned transactional outboxes.
+type OutboxDrainer struct {
+	mu          sync.Mutex
+	beginBatch  OutboxBatchStarter
+	publisher   EventPublisher
+	logger      *slog.Logger
+	serviceName string
+	metrics     outboxMetricsRecorder
+}
+
+// NewOutboxDrainer creates a transactional outbox drainer.
+func NewOutboxDrainer(beginBatch OutboxBatchStarter, publisher EventPublisher, logger *slog.Logger, opts ...OutboxDrainerOption) *OutboxDrainer {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &OutboxDrainer{beginBatch: beginBatch, publisher: publisher, logger: logger}
+	d := &OutboxDrainer{
+		beginBatch:  beginBatch,
+		publisher:   publisher,
+		logger:      logger,
+		serviceName: UnknownLabelValue,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(d)
+		}
+	}
+	return d
 }
 
-// DrainAfterRequest triggers a bounded drain after every handled HTTP request.
+// DrainAfterRequest triggers a bounded drain after every handled HTTP request,
+// excluding internal Prometheus scrapes on /metrics so scraping never triggers
+// outbox contention or inflates publish failure metrics during broker outages.
 func (drainer *OutboxDrainer) DrainAfterRequest(next http.Handler, maxRows int32) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r)
+		if r.URL != nil && r.URL.Path == "/metrics" {
+			return
+		}
 		go drainer.Drain(context.WithoutCancel(r.Context()), maxRows)
 	})
 }
@@ -226,7 +255,9 @@ func (drainer *OutboxDrainer) DrainBatch(ctx context.Context, maxRows int32) Dra
 			trace.WithAttributes(attrs...),
 		)
 
+		publishStart := time.Now()
 		err := drainer.publisher.Publish(publishCtx, record.EventType, record.Payload, WithEventID(record.EventID), WithOccurredAt(record.OccurredAt))
+		drainer.metrics.recordPublish(publishCtx, drainer.serviceName, record.EventType, time.Since(publishStart), err)
 		if err != nil {
 			pubSpan.RecordError(err)
 			pubSpan.SetStatus(codes.Error, err.Error())

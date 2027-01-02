@@ -12,6 +12,10 @@ import (
 
 	"github.com/rabbitmq/amqp091-go"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -173,5 +177,180 @@ func TestTraceSlogHandler_EnrichesLogs(t *testing.T) {
 	}
 	if !strings.Contains(out, "span_id="+span.SpanContext().SpanID().String()) {
 		t.Errorf("missing span_id in log: %s", out)
+	}
+}
+
+func TestSetup_MetricsEndpointUnset_NoOTLPMetricsPushWhenTraceEndpointSet(t *testing.T) {
+	var traceHits atomic.Int32
+	var metricHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1/traces"):
+			traceHits.Add(1)
+		case strings.HasSuffix(r.URL.Path, "/v1/metrics"):
+			metricHits.Add(1)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// Point generic OTLP endpoint at a trace-only collector (like local Jaeger :4318)
+	// while leaving OTEL_EXPORTER_OTLP_METRICS_ENDPOINT unset.
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", srv.URL)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+	t.Setenv("OTEL_SDK_DISABLED", "false")
+
+	shutdown, err := Setup(t.Context(), "test-service")
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	_, span := otel.Tracer("test").Start(t.Context(), "op")
+	span.End()
+
+	ctr, err := otel.Meter("test").Int64Counter("galaxify_test_events_total")
+	if err != nil {
+		t.Fatalf("Int64Counter: %v", err)
+	}
+	ctr.Add(t.Context(), 1)
+
+	if err := shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+
+	if traceHits.Load() == 0 {
+		t.Error("expected OTLP/HTTP trace export to hit /v1/traces")
+	}
+	if metricHits.Load() != 0 {
+		t.Errorf("expected 0 /v1/metrics hits when OTEL_EXPORTER_OTLP_METRICS_ENDPOINT is unset, got %d", metricHits.Load())
+	}
+}
+
+func TestSetup_MetricsEndpointSet_ExportsOTLPMetricsAndCollector500Safe(t *testing.T) {
+	var metricHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		metricHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", srv.URL+"/v1/metrics")
+	t.Setenv("OTEL_SDK_DISABLED", "false")
+
+	shutdown, err := Setup(t.Context(), "outbox-relay")
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	ctr, err := otel.Meter("test").Int64Counter("galaxify_test_relay_total")
+	if err != nil {
+		t.Fatalf("Int64Counter: %v", err)
+	}
+	ctr.Add(t.Context(), 1)
+
+	// Shutdown flushes the periodic reader and may return the 500 export error;
+	// application code never panics or fails.
+	_ = shutdown(context.Background())
+
+	if metricHits.Load() == 0 {
+		t.Error("expected OTLP/HTTP metric export attempt when OTEL_EXPORTER_OTLP_METRICS_ENDPOINT is set")
+	}
+}
+
+func TestSetup_SDKDisabled_SkipsOTLPMetricsExport(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", srv.URL)
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", srv.URL+"/v1/metrics")
+	t.Setenv("OTEL_SDK_DISABLED", "true")
+
+	shutdown, err := Setup(t.Context(), "test-service")
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	ctr, err := otel.Meter("test").Int64Counter("galaxify_disabled_total")
+	if err != nil {
+		t.Fatalf("Int64Counter: %v", err)
+	}
+	ctr.Add(t.Context(), 1)
+
+	if err := shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Errorf("expected 0 network calls with OTEL_SDK_DISABLED=true, got %d", hits.Load())
+	}
+}
+
+func TestSetup_PrometheusHandler_AndWithMetricReader(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+	t.Setenv("OTEL_SDK_DISABLED", "")
+
+	// First Setup verifies repeated calls do not collide on Prometheus collector registration.
+	firstShutdown, err := Setup(t.Context(), "first-service")
+	if err != nil {
+		t.Fatalf("first Setup: %v", err)
+	}
+	_ = firstShutdown(context.Background())
+
+	reader := sdkmetric.NewManualReader()
+	shutdown, err := Setup(t.Context(), "daily-service", WithMetricReader(reader))
+	if err != nil {
+		t.Fatalf("second Setup: %v", err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+
+	ctr, err := otel.Meter("galaxify/test").Int64Counter("galaxify_sample_events_total", metric.WithUnit("{events}"))
+	if err != nil {
+		t.Fatalf("Int64Counter: %v", err)
+	}
+	ctr.Add(t.Context(), 3, metric.WithAttributes(attribute.String("service", "daily-service")))
+
+	// Verify ManualReader collection.
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("ManualReader.Collect: %v", err)
+	}
+	found := false
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name == "galaxify_sample_events_total" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected galaxify_sample_events_total in ManualReader output")
+	}
+
+	// Verify GET /metrics and 405 on POST /metrics via RegisterMetricsRoute.
+	mux := http.NewServeMux()
+	RegisterMetricsRoute(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `galaxify_sample_events_total{service="daily-service"} 3`) {
+		t.Errorf("GET /metrics body missing expected series:\n%s", body)
+	}
+
+	postRec := httptest.NewRecorder()
+	mux.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/metrics", nil))
+	if postRec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /metrics status = %d, want 405", postRec.Code)
 	}
 }

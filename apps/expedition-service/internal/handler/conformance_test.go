@@ -17,6 +17,7 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/httpcontract"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 func newExpeditionConformance(
@@ -30,6 +31,7 @@ func newExpeditionConformance(
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mux := http.NewServeMux()
 	NewHealthHandler("expedition-service").RegisterHealthRoutes(mux)
+	telemetry.RegisterMetricsRoute(mux)
 	NewExpeditionReadHandler(manager, authHandshake, logger).RegisterExpeditionReadRoutes(mux)
 	NewExpeditionLaunchHandler(launcher, authHandshake, logger).RegisterExpeditionLaunchRoutes(mux)
 	return mux, sharedhttp.RequestIDMiddleware(mux), signer

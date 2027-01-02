@@ -26,6 +26,7 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/httpcontract"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 type mockAccountManager struct {
@@ -156,6 +157,7 @@ func newUserConformance(t *testing.T) *userConformanceHarness {
 
 	mux := http.NewServeMux()
 	NewUserHealthHandler("user-service").RegisterHealthRoutes(mux)
+	telemetry.RegisterMetricsRoute(mux)
 	NewRegistrationHandler(accounts, tokenIssuer, logger).RegisterRoutes(mux)
 	NewSessionHandler(sessionManager, tokenIssuer, logger).RegisterRoutes(mux)
 	NewJWKSHandler(StaticJWKS(priv, kid), logger).RegisterRoutes(mux)

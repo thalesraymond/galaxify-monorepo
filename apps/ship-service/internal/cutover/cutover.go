@@ -264,7 +264,7 @@ func (r *Runner) Drain(ctx context.Context, publisher events.EventPublisher, opt
 			return nil, err
 		}
 		return ship.NewOutboxBatch(tx), nil
-	}, publisher, r.logger)
+	}, publisher, r.logger, events.WithDrainerServiceName("ship-service"))
 
 	q := database.New(r.shipPool)
 	var res DrainResult

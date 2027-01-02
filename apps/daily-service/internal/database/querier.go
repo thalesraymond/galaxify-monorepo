@@ -11,6 +11,7 @@ import (
 )
 
 type Querier interface {
+	CountAndOldestPendingOutbox(ctx context.Context) (CountAndOldestPendingOutboxRow, error)
 	CreateDaily(ctx context.Context, arg CreateDailyParams) (Daily, error)
 	CreateDailyHistory(ctx context.Context, arg CreateDailyHistoryParams) error
 	CreateSafeOrbit(ctx context.Context, arg CreateSafeOrbitParams) (SafeOrbitInterval, error)

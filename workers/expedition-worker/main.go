@@ -101,7 +101,7 @@ func run(logger *slog.Logger) error {
 			return nil, err
 		}
 		return expedition.NewOutboxBatch(tx), nil
-	}, publisher, logger)
+	}, publisher, logger, events.WithDrainerServiceName(serviceName))
 	worker := expedition.NewResolutionWorker(store, outboxDrainer, expedition.WithLogger(logger))
 
 	ticker := time.NewTicker(interval)

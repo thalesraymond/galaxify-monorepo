@@ -89,7 +89,7 @@ func run(logger *slog.Logger) error {
 			return nil, err
 		}
 		return relay.NewPgBatch(tx), nil
-	}, publisher, logger)
+	}, publisher, logger, events.WithDrainerServiceName(cfg.ServiceName))
 
 	runner := relay.NewRunner(drainer, relay.WithConfig(cfg), relay.WithLogger(logger))
 	_, err = runner.Run(loopCtx, budgetCtx)
