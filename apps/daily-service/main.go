@@ -130,17 +130,20 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("create subscriber: %w", err)
 	}
 
+	schemaValidator := events.DefaultSchemaValidator()
 	subscriber.On("user.created", events.NewIdempotentHandler(
 		pool,
 		func(tx pgx.Tx) events.IdempotencyStore { return database.New(tx) },
 		consumer.HandleUserCreated,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 	subscriber.On("user.deleted", events.NewIdempotentHandler(
 		pool,
 		func(tx pgx.Tx) events.IdempotencyStore { return database.New(tx) },
 		consumer.HandleUserDeleted,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 
 	if err := subscriber.Start(subCtx); err != nil {

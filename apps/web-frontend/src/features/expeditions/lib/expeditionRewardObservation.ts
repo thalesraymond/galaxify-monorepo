@@ -44,7 +44,10 @@ export function registerExpeditionReward(
   transport: ApiTransport,
 ): void {
   const result = expedition.result
-  if (expedition.status === 'IN_FLIGHT' || result === undefined) {
+  if (
+    (expedition.status !== 'RESOLVED' && expedition.status !== 'FAILED') ||
+    result === undefined
+  ) {
     return
   }
   const ship = queryClient.getQueryData<ShipState>(shipQueryKey)

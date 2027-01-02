@@ -1,10 +1,14 @@
 import type { z } from 'zod'
 
 import type {
+  ConsistencyDayPoint,
+  ConsistencySummary,
+  ConsistencyWindow,
   Daily,
   DailyCompletion,
   DailyDifficulty,
   DailyHistoryPage,
+  PerDailyConsistency,
 } from '@/api/generated/daily/types.gen'
 import type { zCreateDailyRequest, zUpdateDailyRequest } from '@/api/generated/daily/zod.gen'
 import type {
@@ -30,6 +34,7 @@ import {
   createActiveExpedition,
   createDamagedShip,
   createEstablishedDailies,
+  createFundingPendingExpedition,
   createHealthyShip,
   createPlayer,
   createResolvedDailyHistory,
@@ -114,7 +119,8 @@ type ScenarioDefinition = {
   readonly provisioning: boolean
   readonly ship: 'healthy' | 'damaged' | 'missing'
   readonly dailies: 'established' | 'none'
-  readonly currentExpedition: 'none' | 'active'
+  readonly currentExpedition: 'none' | 'active' | 'funding-pending'
+  readonly fundingLifecycle: 'immediate-in-flight' | 'pending' | 'approved' | 'rejected' | 'delayed'
   readonly history: boolean
   readonly expiredSession: boolean
   readonly outage: boolean
@@ -144,6 +150,25 @@ const SCENARIO_DEFINITIONS: Readonly<Record<MockScenarioName, ScenarioDefinition
     propagationWindowMs: STALE_PROPAGATION_WINDOW_MS,
     permanentlyStaleReconciliation: true,
   }),
+  funding_pending: definition({
+    currentExpedition: 'funding-pending',
+    fundingLifecycle: 'pending',
+  }),
+  funding_approved: definition({
+    currentExpedition: 'none',
+    fundingLifecycle: 'approved',
+    propagationWindowMs: PROPAGATION_WINDOW_MS,
+  }),
+  funding_rejected: definition({
+    currentExpedition: 'none',
+    fundingLifecycle: 'rejected',
+    propagationWindowMs: PROPAGATION_WINDOW_MS,
+  }),
+  funding_delayed: definition({
+    currentExpedition: 'none',
+    fundingLifecycle: 'delayed',
+    propagationWindowMs: STALE_PROPAGATION_WINDOW_MS,
+  }),
 }
 
 function definition(overrides: Partial<ScenarioDefinition>): ScenarioDefinition {
@@ -153,6 +178,7 @@ function definition(overrides: Partial<ScenarioDefinition>): ScenarioDefinition 
     ship: 'healthy',
     dailies: 'established',
     currentExpedition: 'none',
+    fundingLifecycle: 'immediate-in-flight',
     history: true,
     expiredSession: false,
     outage: false,
@@ -207,6 +233,15 @@ export type MockDailyQuery = {
 export type MockHistoryQuery = {
   readonly cursor?: string
   readonly limit?: number
+  readonly status?: string
+  readonly from?: string
+  readonly to?: string
+  readonly daily_id?: string
+}
+
+export type MockConsistencyQuery = {
+  readonly window?: string
+  readonly tz?: string
 }
 
 export type MockExpeditionListQuery = {
@@ -412,14 +447,201 @@ export class MockBackend {
     this.guardOutage('daily')
     this.requireSession(accessToken)
     this.guardDailyProvisioning()
-    const limit = query.limit ?? this.state.dailyHistory.length
+    if (
+      query.status !== undefined &&
+      query.status !== 'COMPLETED' &&
+      query.status !== 'MISSED' &&
+      query.status !== 'SKIPPED'
+    ) {
+      throw new MockApiError(422, 'VALIDATION_FAILED', 'Invalid history status filter.', {
+        status: 'must be one of: COMPLETED, MISSED, SKIPPED',
+      })
+    }
+    const fromMs = parseOptionalIsoInstant(query.from, 'from')
+    const toMs = parseOptionalIsoInstant(query.to, 'to')
+    if (fromMs !== undefined && toMs !== undefined && fromMs >= toMs) {
+      throw new MockApiError(422, 'VALIDATION_FAILED', 'Invalid date range.', {
+        to: 'must be after from',
+      })
+    }
+    if (query.daily_id !== undefined && !UUID_PATTERN.test(query.daily_id)) {
+      throw new MockApiError(422, 'VALIDATION_FAILED', 'Invalid daily_id.', {
+        daily_id: 'invalid UUID',
+      })
+    }
+    const filtered = this.state.dailyHistory.filter((item) => {
+      if (query.status !== undefined && item.status !== query.status) {
+        return false
+      }
+      const dueMs = Date.parse(item.due_date)
+      if (fromMs !== undefined && dueMs < fromMs) {
+        return false
+      }
+      if (toMs !== undefined && dueMs >= toMs) {
+        return false
+      }
+      if (query.daily_id !== undefined && item.daily_id !== query.daily_id) {
+        return false
+      }
+      return true
+    })
+    const limit = query.limit ?? filtered.length
     const offset = query.cursor === undefined ? 0 : decodeHistoryCursor(query.cursor)
-    const items = this.state.dailyHistory.slice(offset, offset + limit)
+    const items = filtered.slice(offset, offset + limit)
     const nextOffset = offset + items.length
     return {
       items,
-      next_cursor:
-        nextOffset < this.state.dailyHistory.length ? encodeHistoryCursor(nextOffset) : null,
+      next_cursor: nextOffset < filtered.length ? encodeHistoryCursor(nextOffset) : null,
+    }
+  }
+
+  public getDailyConsistency(
+    accessToken: string | undefined,
+    query: MockConsistencyQuery,
+  ): ConsistencySummary {
+    this.guardOutage('daily')
+    this.requireSession(accessToken)
+    this.guardDailyProvisioning()
+    const rawWindow = query.window ?? '30d'
+    if (rawWindow !== '7d' && rawWindow !== '30d') {
+      throw new MockApiError(422, 'VALIDATION_FAILED', 'Invalid consistency window.', {
+        window: 'must be one of: 7d, 30d',
+      })
+    }
+    const windowValue: ConsistencyWindow = rawWindow
+    const tz = query.tz ?? 'UTC'
+    if (!isValidIanaTimeZone(tz)) {
+      throw new MockApiError(422, 'VALIDATION_FAILED', 'Invalid IANA time zone.', {
+        tz: 'must be a valid IANA time zone',
+      })
+    }
+
+    const days = windowValue === '7d' ? 7 : 30
+    const nowMs = this.scheduler.now()
+    const todayLocal = formatCalendarDateInZone(new Date(nowMs), tz)
+    const dateKeys = buildContiguousDates(todayLocal, days)
+    const dateSet = new Set(dateKeys)
+
+    const countsByDate = new Map<string, { completed: number; missed: number; skipped: number }>()
+    const perDailyMap = new Map<
+      string,
+      {
+        title: string
+        latestDueMs: number
+        latestArchivedMs: number
+        latestId: string
+        completed: number
+        missed: number
+        skipped: number
+      }
+    >()
+    const activeTitleById = new Map(this.state.dailies.map((d) => [d.id, d.title]))
+
+    let completedCount = 0
+    let missedCount = 0
+    let skippedCount = 0
+
+    for (const item of this.state.dailyHistory) {
+      const localDate = formatCalendarDateInZone(new Date(item.due_date), tz)
+      if (!dateSet.has(localDate)) {
+        continue
+      }
+      const bucket = countsByDate.get(localDate) ?? { completed: 0, missed: 0, skipped: 0 }
+      const dueMs = Date.parse(item.due_date)
+      const archivedMs = Date.parse(item.archived_at)
+      const dailyAcc = perDailyMap.get(item.daily_id) ?? {
+        title: item.title,
+        latestDueMs: dueMs,
+        latestArchivedMs: archivedMs,
+        latestId: item.id,
+        completed: 0,
+        missed: 0,
+        skipped: 0,
+      }
+      if (
+        dueMs > dailyAcc.latestDueMs ||
+        (dueMs === dailyAcc.latestDueMs &&
+          (archivedMs > dailyAcc.latestArchivedMs ||
+            (archivedMs === dailyAcc.latestArchivedMs && item.id > dailyAcc.latestId)))
+      ) {
+        dailyAcc.title = item.title
+        dailyAcc.latestDueMs = dueMs
+        dailyAcc.latestArchivedMs = archivedMs
+        dailyAcc.latestId = item.id
+      }
+      if (item.status === 'COMPLETED') {
+        completedCount += 1
+        bucket.completed += 1
+        dailyAcc.completed += 1
+      } else if (item.status === 'MISSED') {
+        missedCount += 1
+        bucket.missed += 1
+        dailyAcc.missed += 1
+      } else {
+        skippedCount += 1
+        bucket.skipped += 1
+        dailyAcc.skipped += 1
+      }
+      countsByDate.set(localDate, bucket)
+      perDailyMap.set(item.daily_id, dailyAcc)
+    }
+
+    const dailySeries: ConsistencyDayPoint[] = dateKeys.map((date) => {
+      const bucket = countsByDate.get(date)
+      return {
+        date,
+        completed_count: bucket?.completed ?? 0,
+        missed_count: bucket?.missed ?? 0,
+        skipped_count: bucket?.skipped ?? 0,
+      }
+    })
+
+    const allPerDaily: PerDailyConsistency[] = Array.from(perDailyMap.entries()).map(
+      ([dailyId, acc]) => {
+        const activeTitle = activeTitleById.get(dailyId)
+        const denom = acc.completed + acc.missed
+        return {
+          daily_id: dailyId,
+          title: activeTitle ?? acc.title,
+          is_deleted: activeTitle === undefined,
+          completed_count: acc.completed,
+          missed_count: acc.missed,
+          skipped_count: acc.skipped,
+          consistency_rate: denom > 0 ? acc.completed / denom : null,
+        }
+      },
+    )
+
+    allPerDaily.sort((left, right) => {
+      const leftResolved = left.completed_count + left.missed_count
+      const rightResolved = right.completed_count + right.missed_count
+      if (leftResolved !== rightResolved) {
+        return rightResolved - leftResolved
+      }
+      if (left.consistency_rate !== right.consistency_rate) {
+        if (left.consistency_rate === null) {
+          return 1
+        }
+        if (right.consistency_rate === null) {
+          return -1
+        }
+        return left.consistency_rate - right.consistency_rate
+      }
+      return left.daily_id.localeCompare(right.daily_id)
+    })
+
+    const truncated = allPerDaily.length > 50
+    const denom = completedCount + missedCount
+    return {
+      window: windowValue,
+      time_zone: tz,
+      completed_count: completedCount,
+      missed_count: missedCount,
+      skipped_count: skippedCount,
+      consistency_rate: denom > 0 ? completedCount / denom : null,
+      daily_series: dailySeries,
+      per_daily: allPerDaily.slice(0, 50),
+      per_daily_truncated: truncated,
     }
   }
 
@@ -680,19 +902,28 @@ export class MockBackend {
       )
     }
     const { successChance } = computeExpeditionFormulas(materialsInvested, ship.hull_health)
+    const asyncFunding = this.definition.fundingLifecycle !== 'immediate-in-flight'
     const expedition: Expedition = {
       id: fixedUuid(7, this.state.expeditions.length + 1),
       user_id: FIXED_USER_ID,
       materials_invested: materialsInvested,
       success_chance: successChance,
-      resolve_at: new Date(this.scheduler.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-      status: 'IN_FLIGHT',
+      resolve_at: asyncFunding
+        ? null
+        : new Date(this.scheduler.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      status: asyncFunding ? 'FUNDING_PENDING' : 'IN_FLIGHT',
       created_at: new Date(this.scheduler.now()).toISOString(),
     }
     this.state.expeditions = [expedition, ...this.state.expeditions]
     this.state.currentExpeditionId = expedition.id
-    this.state.mutations.expeditionLaunchedAt = this.scheduler.now()
-    this.state.mutations.expeditionDeduction = expedition.materials_invested
+    if (asyncFunding) {
+      this.state.mutations.expeditionFundingId = expedition.id
+      this.state.mutations.expeditionFundingRequestedAt = this.scheduler.now()
+      this.state.mutations.expeditionFundingMaterials = expedition.materials_invested
+    } else {
+      this.state.mutations.expeditionLaunchedAt = this.scheduler.now()
+      this.state.mutations.expeditionDeduction = expedition.materials_invested
+    }
     this.persist()
     return expedition
   }
@@ -773,6 +1004,13 @@ export class MockBackend {
       const active = createActiveExpedition()
       state.expeditions = [active, ...state.expeditions]
       state.currentExpeditionId = active.id
+    } else if (definitionForScenario.currentExpedition === 'funding-pending') {
+      const pending = createFundingPendingExpedition()
+      state.expeditions = [pending, ...state.expeditions]
+      state.currentExpeditionId = pending.id
+      state.mutations.expeditionFundingId = pending.id
+      state.mutations.expeditionFundingRequestedAt = now
+      state.mutations.expeditionFundingMaterials = pending.materials_invested
     }
     return state
   }
@@ -908,7 +1146,8 @@ export class MockBackend {
     }
     return this.state.expeditions.find(
       (expedition) =>
-        expedition.id === this.state.currentExpeditionId && expedition.status === 'IN_FLIGHT',
+        expedition.id === this.state.currentExpeditionId &&
+        (expedition.status === 'IN_FLIGHT' || expedition.status === 'FUNDING_PENDING'),
     )
   }
 
@@ -925,6 +1164,7 @@ export class MockBackend {
     if (ship === null) {
       return
     }
+    this.materializePendingFunding(ship, window)
     this.resolveCurrentExpeditionIfDue()
     if (
       mutations.dailyCompletedAt !== null &&
@@ -954,6 +1194,51 @@ export class MockBackend {
     ship.updated_at = new Date(this.scheduler.now()).toISOString()
   }
 
+  private materializePendingFunding(ship: Ship, window: number): void {
+    const { mutations } = this.state
+    if (
+      mutations.expeditionFundingId === null ||
+      mutations.expeditionFundingRequestedAt === null ||
+      this.definition.fundingLifecycle === 'pending' ||
+      this.definition.fundingLifecycle === 'immediate-in-flight'
+    ) {
+      return
+    }
+    if (this.scheduler.now() - mutations.expeditionFundingRequestedAt < window) {
+      return
+    }
+    const expedition = this.state.expeditions.find(
+      (candidate) => candidate.id === mutations.expeditionFundingId,
+    )
+    const materials = mutations.expeditionFundingMaterials
+    mutations.expeditionFundingId = null
+    mutations.expeditionFundingRequestedAt = null
+    mutations.expeditionFundingMaterials = 0
+    if (expedition === undefined || expedition.status !== 'FUNDING_PENDING') {
+      this.persist()
+      return
+    }
+    const shouldReject =
+      this.definition.fundingLifecycle === 'rejected' || ship.materials_balance < materials
+    if (shouldReject) {
+      expedition.status = 'FUNDING_REJECTED'
+      expedition.resolve_at = null
+      if (this.state.currentExpeditionId === expedition.id) {
+        this.state.currentExpeditionId = null
+      }
+      this.persist()
+      return
+    }
+    // Authoritative Ship debit + IN_FLIGHT transition anchored at confirmation time (ADR-0017).
+    ship.materials_balance -= materials
+    ship.updated_at = new Date(this.scheduler.now()).toISOString()
+    const { successChance } = computeExpeditionFormulas(materials, ship.hull_health)
+    expedition.status = 'IN_FLIGHT'
+    expedition.success_chance = successChance
+    expedition.resolve_at = new Date(this.scheduler.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+    this.persist()
+  }
+
   /**
    * Resolves an in-flight current Expedition deterministically once the clock
    * passes its `resolve_at`: the outcome follows `success_chance` without
@@ -966,7 +1251,7 @@ export class MockBackend {
    */
   private resolveCurrentExpeditionIfDue(): void {
     const current = this.findCurrentExpedition()
-    if (current === undefined || current.resolve_at === null) {
+    if (current === undefined || current.status !== 'IN_FLIGHT' || current.resolve_at === null) {
       return
     }
     const resolveAtMs = Date.parse(current.resolve_at)
@@ -1011,4 +1296,60 @@ function createAccessToken(userId: string, issuedAt: number, expiresAt: number):
 
 function base64UrlEncode(value: unknown): string {
   return btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function parseOptionalIsoInstant(value: string | undefined, field: string): number | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  const parsed = Date.parse(value)
+  if (Number.isNaN(parsed) || !value.includes('T')) {
+    throw new MockApiError(422, 'VALIDATION_FAILED', `Invalid ${field} timestamp.`, {
+      [field]: 'must be a valid RFC3339 timestamp',
+    })
+  }
+  return parsed
+}
+
+function isValidIanaTimeZone(tz: string): boolean {
+  if (tz === '' || tz === 'Local' || (tz !== 'UTC' && !tz.includes('/'))) {
+    return false
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function formatCalendarDateInZone(date: Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date)
+  const year = parts.find((p) => p.type === 'year')?.value ?? '1970'
+  const month = parts.find((p) => p.type === 'month')?.value ?? '01'
+  const day = parts.find((p) => p.type === 'day')?.value ?? '01'
+  return `${year}-${month}-${day}`
+}
+
+function buildContiguousDates(endDate: string, days: number): string[] {
+  const [y, m, d] = endDate.split('-').map(Number)
+  const year = y ?? 2026
+  const month = m ?? 1
+  const day = d ?? 1
+  const result: string[] = []
+  for (let offset = -(days - 1); offset <= 0; offset += 1) {
+    const dt = new Date(Date.UTC(year, month - 1, day + offset))
+    const yr = String(dt.getUTCFullYear()).padStart(4, '0')
+    const mo = String(dt.getUTCMonth() + 1).padStart(2, '0')
+    const dy = String(dt.getUTCDate()).padStart(2, '0')
+    result.push(`${yr}-${mo}-${dy}`)
+  }
+  return result
 }

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://galaxify.local/schemas/daily.missed.v1.json",
+  "title": "daily.missed v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "user_id", "daily_id", "damage_amount"],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "daily_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "damage_amount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    }
+  }
+}

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rabbitmq/amqp091-go"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -56,8 +57,9 @@ type Subscriber struct {
 	retryPublishBackoff time.Duration
 	metrics             subscriberMetricsRecorder
 
-	mu sync.RWMutex
-	wg sync.WaitGroup
+	mu           sync.RWMutex
+	consumerTags []string
+	wg           sync.WaitGroup
 }
 
 // NewSubscriber creates a Subscriber for the given service and declares the
@@ -237,19 +239,24 @@ func (s *Subscriber) Start(ctx context.Context) error {
 			return err
 		}
 
+		consumerTag := fmt.Sprintf("%s.%s-%s", s.serviceName, key, uuid.NewString())
 		msgs, err := s.channel.Consume(
-			queue.Name, // queue
-			"",         // consumer
-			false,      // auto-ack
-			false,      // exclusive
-			false,      // no-local
-			false,      // no-wait
-			nil,        // args
+			queue.Name,  // queue
+			consumerTag, // consumer
+			false,       // auto-ack
+			false,       // exclusive
+			false,       // no-local
+			false,       // no-wait
+			nil,         // args
 		)
 
 		if err != nil {
 			return fmt.Errorf("failed to consume messages: %w", err)
 		}
+
+		s.mu.Lock()
+		s.consumerTags = append(s.consumerTags, consumerTag)
+		s.mu.Unlock()
 
 		s.wg.Add(1)
 		go func() {
@@ -452,9 +459,15 @@ func (s *Subscriber) setupBrokerQueue(eventType string) (amqp091.Queue, error) {
 }
 
 func (s *Subscriber) Shutdown(ctx context.Context) error {
-	err := s.channel.Cancel("", false)
-	if err != nil {
-		return fmt.Errorf("failed to cancel consumer: %w", err)
+	s.mu.Lock()
+	tags := s.consumerTags
+	s.consumerTags = nil
+	s.mu.Unlock()
+
+	for _, tag := range tags {
+		if err := s.channel.Cancel(tag, false); err != nil {
+			return fmt.Errorf("failed to cancel consumer %q: %w", tag, err)
+		}
 	}
 
 	// Wait for in-flight handlers to finish, or for ctx to expire.
@@ -470,8 +483,7 @@ func (s *Subscriber) Shutdown(ctx context.Context) error {
 		return fmt.Errorf("timed out waiting for in-flight handlers: %w", ctx.Err())
 	}
 
-	err = s.channel.Close()
-	if err != nil {
+	if err := s.channel.Close(); err != nil {
 		return fmt.Errorf("failed to close channel: %w", err)
 	}
 

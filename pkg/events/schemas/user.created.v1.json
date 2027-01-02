@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://galaxify.local/schemas/user.created.v1.json",
+  "title": "user.created v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "user_id", "email", "username"],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "email": {
+      "type": "string",
+      "format": "email",
+      "minLength": 1
+    },
+    "username": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

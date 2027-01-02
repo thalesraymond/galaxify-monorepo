@@ -145,35 +145,42 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("create subscriber: %w", err)
 	}
 	idempotencyStoreFactory := func(tx pgx.Tx) events.IdempotencyStore { return database.New(tx) }
+	schemaValidator := events.DefaultSchemaValidator()
 	subscriber.On("ship.status_updated", consumer.NewShipStatusUpdatedHandler(
 		pool,
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 	subscriber.On(events.ExpeditionFundingConfirmedEventType, consumer.NewExpeditionFundingConfirmedHandler(
 		pool,
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 	subscriber.On(events.ExpeditionFundingRejectedEventType, consumer.NewExpeditionFundingRejectedHandler(
 		pool,
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 	subscriber.On("user.created", consumer.NewUserCreatedHandler(
 		pool,
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 	subscriber.On("user.deleted", consumer.NewUserDeletedHandler(
 		pool,
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 	subscriber.On("daily.completed", consumer.NewDailyCompletedHandler(
 		pool,
 		idempotencyStoreFactory,
 		events.WithLogger(logger),
+		events.WithSchemaValidation(schemaValidator),
 	))
 	if err := subscriber.Start(subCtx); err != nil {
 		return fmt.Errorf("start subscriber: %w", err)

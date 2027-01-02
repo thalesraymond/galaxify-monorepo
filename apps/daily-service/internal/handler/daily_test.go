@@ -29,6 +29,7 @@ type mockDailyManager struct {
 	delete       func(ctx context.Context, userID, id uuid.UUID) error
 	complete     func(ctx context.Context, userID, id uuid.UUID) (daily.Completion, error)
 	listHistory  func(ctx context.Context, userID uuid.UUID, query daily.HistoryQuery) (daily.HistoryPage, error)
+	consistency  func(ctx context.Context, userID uuid.UUID, query daily.ConsistencyQuery) (daily.ConsistencySummary, error)
 	difficulties func(ctx context.Context) ([]daily.DifficultyMetadata, error)
 }
 
@@ -58,6 +59,13 @@ func (m *mockDailyManager) ListHistory(ctx context.Context, userID uuid.UUID, qu
 		return m.listHistory(ctx, userID, query)
 	}
 	return daily.HistoryPage{}, errors.New("unexpected ListHistory call")
+}
+
+func (m *mockDailyManager) Consistency(ctx context.Context, userID uuid.UUID, query daily.ConsistencyQuery) (daily.ConsistencySummary, error) {
+	if m.consistency != nil {
+		return m.consistency(ctx, userID, query)
+	}
+	return daily.ConsistencySummary{}, errors.New("unexpected Consistency call")
 }
 
 func (m *mockDailyManager) Update(ctx context.Context, userID, id uuid.UUID, input daily.UpdateInput) (daily.Daily, error) {

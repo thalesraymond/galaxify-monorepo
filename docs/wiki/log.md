@@ -418,6 +418,25 @@ AUTH_KEY_FETCH_FAILED` (unlike `SimpleJWKSCache`). Fixed `Keyring` to preserve
 `lastReloadErr` across cooldown and clear it on successful `Reload`, with unit
 and non-zero-cooldown integration regression tests.
 
+## [2026-12-22] feat | Asynchronous contract validation and adversarial sequences (#337)
+
+Added embedded Draft 2020-12 JSON Schemas (`pkg/events/schemas/*.json`,
+`additionalProperties: false`, format assertions via
+`github.com/santhosh-tekuri/jsonschema/v6`) for `envelope.v1`, all 7 Phase 1
+events (`ship.status_updated` v1 legacy & v2), and the landed
+`expedition.funding_*` v1 events (#335), canonical valid/invalid fixtures under
+`pkg/events/testdata/fixtures/`, `DefaultSchemaValidator()`, and opt-in
+`WithSchemaValidation` on `NewIdempotentHandler`. Wired
+`WithSchemaValidation` across all production consumers in `daily-service`,
+`ship-service`, and `expedition-service`. Extended unit and integration suites
+covering `Publisher.Publish` contract parity, `env.EventType != routingKey`,
+schema rejections to `galaxify.dead_letters` on attempt 1, duplicate delivery,
+reordered provisioning (`daily.completed` and `expedition.launched` before
+`user.created`, `user.created` after `ship.status_updated` v2), newer-then-older
+snapshots, and restart redelivery (pre-commit shutdown requeue without retry
+budget burn and post-commit/pre-Ack deduplication). Documented in
+`docs/specs/cross-cutting.md` and `docs/specs/idempotent-consumer-pipeline.md`.
+
 ## [2027-01-01] implement | Safe dead-letter inspection and targeted replay (#336)
 
 Added `pkg/events/dlq.go` (+ `dlq_test.go`) and operator-only CLI module

@@ -42,7 +42,8 @@ fields are out of scope.
 | `/dailies` | Current recurring Dailies and date/status controls. |
 | `/dailies/new` | Dedicated Daily creation page. |
 | `/dailies/:dailyId/edit` | Dedicated Daily editing page. |
-| `/dailies/history` | Archived Daily outcomes. |
+| `/dailies/insights` | Rolling consistency summaries, accessible chart, and tabular breakdown. |
+| `/dailies/history` | Filterable archived Daily outcomes. |
 | `/ship` | Singleton Ship status and repair. |
 | `/expeditions` | Launch eligibility or current Expedition. |
 | `/expeditions/history` | Past Expeditions. |
@@ -51,8 +52,8 @@ fields are out of scope.
 | `*` | Contextual not-found state in the appropriate shell. |
 
 Primary navigation is always Dashboard, Dailies, Ship, Expeditions. Profile and
-Logout are secondary account-menu actions. Dailies owns Current/History local
-navigation; Expeditions owns Overview/History local navigation. There is no
+Logout are secondary account-menu actions. Dailies owns Current/Insights/History
+local navigation; Expeditions owns Overview/History local navigation. There is no
 read-only Daily detail route and no Ship history route.
 
 Unknown or inaccessible Daily edit IDs and Expedition detail IDs render a
@@ -153,9 +154,19 @@ round's identity, baseline, and expectation.
   failed fresh Ship read is not agreement. Repair compares current facts and
   needs no pre-repair baseline; if the repaired Ship response is discarded, no
   readiness round starts.
-- Expedition launch confirms the Expedition, then reconciles Ship deduction
-  against the confirmed Ship balance held before submission. Without that
-  baseline fresh facts are published but cannot confirm the deduction.
+- Expedition launch accepts the request in `FUNDING_PENDING` (`resolve_at: null`)
+  without crediting or asserting a premature Ship deduction. While visible and
+  online, the frontend polls `GET /expeditions/current` on a bounded 2-second
+  schedule up to a 30-second active-time budget (pausing when hidden, offline,
+  or unobserved) and falls back to `Update delayed` with a manual `Check status`
+  control without ever auto-replaying `POST /expeditions/launch`. Once funding
+  is confirmed (`IN_FLIGHT`), the frontend refreshes authoritative Ship state
+  and reconciles the deduction against the confirmed Ship balance held before
+  submission. When `GET /expeditions/current` transitions from `FUNDING_PENDING`
+  to `404` (`none`), the frontend inspects `GET /expeditions/{id}`: a terminal
+  `FUNDING_REJECTED` record surfaces an inline recovery notice, refreshes
+  authoritative Ship state without expecting a debit, and returns to an
+  explicit Player-initiated launch form.
 - Expedition resolution confirms its result, then reconciles Ship reward
   against a confirmed Ship snapshot whose `updated_at` predates the result's
   `created_at`. Without that evidence fresh Ship facts are published but do
@@ -303,8 +314,8 @@ Render this fixed priority:
    and edit/delete access.
 2. **Ship** shows hull gauge/number, materials, secondary level metadata,
    updating/stale status, and direct eligible Repair.
-3. **Expedition** shows active progress or a route to launch, never the full
-   investment form.
+3. **Expedition** shows funding-pending status (linking to `/expeditions`),
+   active progress, or a route to launch, never the full investment form.
 4. An inline trace may connect Dailies → Ship → Expeditions.
 
 An empty Daily day remains first and offers Create Daily. Provisioning and
@@ -336,13 +347,30 @@ history stays unchanged.
 Delete confirmation names the Daily and explains that recurrence is removed
 while history remains. Failure preserves the row and restores sensible focus.
 
-### 5.4 Daily History
+### 5.4 Daily History and Insights
 
-Use stable descending cursor pagination and explicit Load more. Group outcomes
-by occurrence date in the Daily's preserved timezone. Show title, Completed or
-Missed, difficulty, due time, completion/miss time, and typed effects. Description
-is collapsed behind a labelled disclosure. Continuation failure leaves loaded
-groups visible and makes Retry local.
+**`/dailies/history`** uses stable descending cursor pagination and explicit
+Load more, with URL-backed bounded filters for `status` (`COMPLETED`, `MISSED`,
+`SKIPPED`), local date range (`from`/`to` converted to RFC3339 instants), and
+`daily_id` drilldowns. Changing any filter resets cursor continuation to the
+first page. Group outcomes by occurrence date in the Daily's preserved timezone.
+Show title, Completed, Missed, or Skipped (Safe Orbit), difficulty, due time,
+completion/miss time where applicable, and typed effects. Description is
+collapsed behind a labelled disclosure. Handle `DAILY_PLAYER_NOT_READY` as
+`Preparing…` and keep loaded groups visible with local Retry on continuation
+failure.
+
+**`/dailies/insights`** displays read-time rolling consistency summaries
+(`GET /dailies/consistency`) using the browser-detected IANA time zone with a
+`7d` / `30d` window toggle. It provides an accessible SVG visualization
+(`role="img"` with a concise summary `aria-label`, never relying on color alone)
+paired with an equivalent semantic `<table>` (`Date`, `Completed`, `Missed`,
+`Skipped`, `Consistency`), plus a bounded per-Daily breakdown (highlighting
+deleted Dailies, noting truncation when `per_daily_truncated` is true, and
+linking each Daily to `/dailies/history?daily_id=...`). Loading uses
+route-shaped skeletons, `DAILY_PLAYER_NOT_READY` renders `Preparing…`, zero
+resolved outcomes (`completed + missed == 0`) render supportive copy without a
+misleading `0%` badge, and errors offer Retry.
 
 ### 5.5 Ship
 
@@ -362,6 +390,17 @@ shortcuts, exact balance, live quote, projected balance, whole-percent success
 chance, eligibility/blocker, cooldown where relevant, and estimated resolve
 window. Launch is one explicit action and always revalidates authoritative state.
 
+When funding is pending (`FUNDING_PENDING`, `resolve_at: null`), hide the
+launch form and show a distinct funding-pending state with investment,
+provisional success chance, request time, and detail/history links — never a
+flight countdown. Poll on the bounded visibility-aware 2s / 30s active-time
+schedule and surface `Update delayed` with a manual `Check status` control on
+budget expiry. When a live transition resolves to `FUNDING_REJECTED`, render an
+inline recovery notice explaining that no materials were deducted and no
+cooldown applies, refresh authoritative Ship balance, and restore the launch
+form for Player-initiated retry; after a full page reload, render the launch
+form normally while keeping `FUNDING_REJECTED` visible in History and Detail.
+
 When in flight, prioritize accessible remaining time and absolute local resolve
 time, then investment, success chance, launch time, status, and detail/history
 links. Do not announce countdown ticks. At resolution, use bounded reconciliation
@@ -373,12 +412,16 @@ automatically replayed.
 ### 5.7 Expedition history and detail
 
 History uses explicit Load more with the existing limit/offset contract and
-preserves loaded state across detail navigation. Rows show outcome/status,
-investment, chance, launch/resolution times, and typed material reward.
+preserves loaded state across detail navigation. Rows show outcome/status
+(including `Funding pending` and `Funding rejected` with null `resolve_at`),
+investment, chance, request/launch/resolution times, and typed material reward.
 
-Detail uses one mission-facts/timeline layout. Countdown dominates in flight;
-Success/Failure and typed reward dominate after resolution. Celebrate only a
-newly observed result, not revisits.
+Detail uses one mission-facts/timeline layout. Funding pending shows the
+bounded funding confirmation state without a countdown; funding rejected shows
+the terminal rejection facts and recovery links without a countdown or
+celebration; countdown dominates in flight; Success/Failure and typed reward
+dominate after resolution. Celebrate only a newly observed flight result, not
+revisits or rejections.
 
 ### 5.8 Profile and account actions
 

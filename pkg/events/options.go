@@ -25,6 +25,7 @@ type options struct {
 	retryChannelOpener  RetryChannelOpener
 	retryPublisher      RetryPublisher
 	retryPublishBackoff time.Duration
+	schemaValidator     SchemaValidator
 }
 
 // WithLogger sets the logger used by the Publisher, Subscriber, or consumer pipeline.
@@ -69,6 +70,17 @@ func WithRetryPublisher(publisher RetryPublisher) Option {
 func WithRetryPublishBackoff(backoff time.Duration) Option {
 	return func(o *options) {
 		o.retryPublishBackoff = backoff
+	}
+}
+
+// WithSchemaValidation enables pre-transaction JSON Schema validation for
+// event envelopes, routing-key alignment (env.EventType == eventType), and
+// versioned payloads inside NewIdempotentHandler. Violations return a
+// NonRetryable error so malformed or incompatible deliveries dead-letter on
+// attempt 1 without consuming retry budget (ADR-0018).
+func WithSchemaValidation(validator SchemaValidator) Option {
+	return func(o *options) {
+		o.schemaValidator = validator
 	}
 }
 

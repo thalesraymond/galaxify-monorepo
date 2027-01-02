@@ -1,19 +1,25 @@
 import { useId } from 'react'
 import { Link } from 'react-router'
 
-import { ContentSurface, Skeleton, UnavailableState } from '@/shared/ui'
+import { ContentSurface, Skeleton, StatusBadge, UnavailableState } from '@/shared/ui'
 
 import { useCurrentExpedition } from '../api/useCurrentExpedition'
+import {
+  findRejectedFundingExpedition,
+  useExpeditionFundingExpectations,
+} from '../lib/expeditionFundingObservation'
 import { PendingExpeditionRewards } from './ExpeditionRewardSync'
 import { ExpeditionProgress } from './ExpeditionProgress'
+import { FundingPendingPanel } from './FundingPendingPanel'
 import { PreparingPanel } from './ResultPanel'
 import { StaleNotice } from './StaleNotice'
 import styles from './DashboardExpeditionPanel.module.css'
 
 /**
- * Dashboard-owned Expedition panel (§5.2). Shows in-flight progress or a route
- * to launch — never the full investment form. Reuses the feature-owned current
- * Expedition query so the Dashboard and `/expeditions` share one cache.
+ * Dashboard-owned Expedition panel (§5.2). Shows funding-pending state,
+ * in-flight progress, or a route to launch — never the full investment form.
+ * Reuses the feature-owned current Expedition query so the Dashboard and
+ * `/expeditions` share one cache.
  *
  * Provisioning, failures, and stale states replace only this panel.
  */
@@ -26,6 +32,7 @@ export function DashboardExpeditionPanel({
   const rewardSync = showRewardSync ? <PendingExpeditionRewards /> : null
   const headingId = useId()
   const currentQuery = useCurrentExpedition('summary')
+  const fundingExpectations = useExpeditionFundingExpectations()
   const currentStale = currentQuery.isRefetchError
 
   if (currentQuery.isPending) {
@@ -67,6 +74,21 @@ export function DashboardExpeditionPanel({
     )
   }
   if (current.kind === 'current') {
+    if (current.expedition.status === 'FUNDING_PENDING') {
+      return (
+        <div className={styles.wrapper}>
+          {currentStale ? (
+            <StaleNotice
+              onRetry={() => {
+                void currentQuery.refetch()
+              }}
+            />
+          ) : null}
+          <FundingPendingPanel expedition={current.expedition} variant="dashboard" />
+          {rewardSync}
+        </div>
+      )
+    }
     if (current.expedition.status === 'IN_FLIGHT') {
       return (
         <div className={styles.wrapper}>
@@ -103,6 +125,8 @@ export function DashboardExpeditionPanel({
     )
   }
 
+  const rejected = findRejectedFundingExpedition(fundingExpectations)
+
   // No Expedition is current: offer a route to launch.
   return (
     <ContentSurface aria-labelledby={headingId}>
@@ -114,11 +138,25 @@ export function DashboardExpeditionPanel({
           }}
         />
       ) : null}
-      <p>Invest materials in an Expedition to earn rewards on success.</p>
+      {rejected !== undefined ? (
+        <div className={styles.rejection}>
+          <StatusBadge status="error" label="Funding rejected" />
+          <p>
+            Your last Expedition funding request was rejected. No materials were deducted and no
+            cooldown applies.
+          </p>
+        </div>
+      ) : (
+        <p>Invest materials in an Expedition to earn rewards on success.</p>
+      )}
       {rewardSync}
       <nav className={styles.links} aria-label="Expedition links">
         <Link to="/expeditions">Plan Expedition</Link>
-        <Link to="/expeditions/history">View history</Link>
+        {rejected !== undefined ? (
+          <Link to={`/expeditions/${rejected.id}`}>View Expedition detail</Link>
+        ) : (
+          <Link to="/expeditions/history">View history</Link>
+        )}
       </nav>
     </ContentSurface>
   )

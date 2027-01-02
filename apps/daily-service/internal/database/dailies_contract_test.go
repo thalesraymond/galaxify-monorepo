@@ -155,7 +155,10 @@ func assertCompletedDailyMutationStatement(t *testing.T, statement string) {
 // traversal duplicate-free and immune to inserts between pages.
 func TestDailyHistoryPaginationQueryContract(t *testing.T) {
 	userID := uuid.New()
+	dailyID := uuid.New()
 	cursorID := uuid.New()
+	from := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
 	dueDate := time.Date(2026, 9, 15, 10, 0, 0, 0, time.UTC)
 	archivedAt := time.Date(2026, 9, 15, 11, 0, 0, 0, time.UTC)
 
@@ -165,6 +168,9 @@ func TestDailyHistoryPaginationQueryContract(t *testing.T) {
 	if _, err := queries.ListDailyHistory(context.Background(), ListDailyHistoryParams{
 		UserID:           pgtype.UUID{Bytes: userID, Valid: true},
 		Status:           pgtype.Text{String: "SKIPPED", Valid: true},
+		From:             pgtype.Timestamptz{Time: from, Valid: true},
+		To:               pgtype.Timestamptz{Time: to, Valid: true},
+		DailyID:          pgtype.UUID{Bytes: dailyID, Valid: true},
 		CursorDueDate:    pgtype.Timestamptz{Time: dueDate, Valid: true},
 		CursorArchivedAt: pgtype.Timestamptz{Time: archivedAt, Valid: true},
 		CursorID:         pgtype.UUID{Bytes: cursorID, Valid: true},
@@ -179,8 +185,8 @@ func TestDailyHistoryPaginationQueryContract(t *testing.T) {
 	call := db.calls[0]
 	assertDailyHistoryPaginationStatement(t, call.statement)
 
-	if len(call.arguments) != 6 {
-		t.Fatalf("arguments = %d, want 6", len(call.arguments))
+	if len(call.arguments) != 9 {
+		t.Fatalf("arguments = %d, want 9", len(call.arguments))
 	}
 	if got, ok := call.arguments[0].(pgtype.UUID); !ok || got.Bytes != userID {
 		t.Errorf("argument 1 = %#v, want user id %v", call.arguments[0], userID)
@@ -188,17 +194,26 @@ func TestDailyHistoryPaginationQueryContract(t *testing.T) {
 	if got, ok := call.arguments[1].(pgtype.Text); !ok || !got.Valid || got.String != "SKIPPED" {
 		t.Errorf("argument 2 = %#v, want status SKIPPED", call.arguments[1])
 	}
-	if got, ok := call.arguments[2].(pgtype.Timestamptz); !ok || !got.Time.Equal(dueDate) {
-		t.Errorf("argument 3 = %#v, want cursor due date %v", call.arguments[2], dueDate)
+	if got, ok := call.arguments[2].(pgtype.Timestamptz); !ok || !got.Time.Equal(from) {
+		t.Errorf("argument 3 = %#v, want from %v", call.arguments[2], from)
 	}
-	if got, ok := call.arguments[3].(pgtype.Timestamptz); !ok || !got.Time.Equal(archivedAt) {
-		t.Errorf("argument 4 = %#v, want cursor archived at %v", call.arguments[3], archivedAt)
+	if got, ok := call.arguments[3].(pgtype.Timestamptz); !ok || !got.Time.Equal(to) {
+		t.Errorf("argument 4 = %#v, want to %v", call.arguments[3], to)
 	}
-	if got, ok := call.arguments[4].(pgtype.UUID); !ok || got.Bytes != cursorID {
-		t.Errorf("argument 5 = %#v, want cursor id %v", call.arguments[4], cursorID)
+	if got, ok := call.arguments[4].(pgtype.UUID); !ok || got.Bytes != dailyID {
+		t.Errorf("argument 5 = %#v, want daily id %v", call.arguments[4], dailyID)
 	}
-	if got, ok := call.arguments[5].(int32); !ok || got != 21 {
-		t.Errorf("argument 6 = %#v, want page size 21", call.arguments[5])
+	if got, ok := call.arguments[5].(pgtype.Timestamptz); !ok || !got.Time.Equal(dueDate) {
+		t.Errorf("argument 6 = %#v, want cursor due date %v", call.arguments[5], dueDate)
+	}
+	if got, ok := call.arguments[6].(pgtype.Timestamptz); !ok || !got.Time.Equal(archivedAt) {
+		t.Errorf("argument 7 = %#v, want cursor archived at %v", call.arguments[6], archivedAt)
+	}
+	if got, ok := call.arguments[7].(pgtype.UUID); !ok || got.Bytes != cursorID {
+		t.Errorf("argument 8 = %#v, want cursor id %v", call.arguments[7], cursorID)
+	}
+	if got, ok := call.arguments[8].(int32); !ok || got != 21 {
+		t.Errorf("argument 9 = %#v, want page size 21", call.arguments[8])
 	}
 }
 
@@ -210,13 +225,59 @@ func assertDailyHistoryPaginationStatement(t *testing.T, statement string) {
 	if !strings.Contains(statement, "$2::text IS NULL OR status = $2") {
 		t.Errorf("statement is missing the optional status filter predicate: %q", statement)
 	}
+	if !strings.Contains(statement, "$3::timestamptz IS NULL OR due_date >= $3") {
+		t.Errorf("statement is missing the optional from predicate: %q", statement)
+	}
+	if !strings.Contains(statement, "$4::timestamptz IS NULL OR due_date < $4") {
+		t.Errorf("statement is missing the optional to predicate: %q", statement)
+	}
+	if !strings.Contains(statement, "$5::uuid IS NULL OR daily_id = $5") {
+		t.Errorf("statement is missing the optional daily_id predicate: %q", statement)
+	}
 	if !strings.Contains(statement, "(due_date, archived_at, id) <") {
 		t.Errorf("statement is missing the keyset tuple predicate: %q", statement)
 	}
 	if !strings.Contains(statement, "ORDER BY due_date DESC, archived_at DESC, id DESC") {
 		t.Errorf("statement is missing the deterministic descending order including the id tie-breaker: %q", statement)
 	}
-	if !strings.Contains(statement, "LIMIT $6::int") {
+	if !strings.Contains(statement, "LIMIT $9::int") {
 		t.Errorf("statement is missing the bounded page limit: %q", statement)
+	}
+}
+
+func TestConsistencyQueriesContract(t *testing.T) {
+	userID := uuid.New()
+	from := time.Date(2026, 3, 4, 5, 0, 0, 0, time.UTC)
+	to := time.Date(2026, 3, 11, 4, 0, 0, 0, time.UTC)
+	db := &recordingDBTX{rows: emptyRows{}}
+	queries := New(db)
+
+	if _, err := queries.GetDailyConsistencySeries(context.Background(), GetDailyConsistencySeriesParams{
+		Tz:     "America/New_York",
+		UserID: pgtype.UUID{Bytes: userID, Valid: true},
+		FromTs: pgtype.Timestamptz{Time: from, Valid: true},
+		ToTs:   pgtype.Timestamptz{Time: to, Valid: true},
+	}); err != nil {
+		t.Fatalf("GetDailyConsistencySeries() error = %v", err)
+	}
+	if _, err := queries.GetPerDailyConsistency(context.Background(), GetPerDailyConsistencyParams{
+		UserID:   pgtype.UUID{Bytes: userID, Valid: true},
+		MaxItems: 51,
+		FromTs:   pgtype.Timestamptz{Time: from, Valid: true},
+		ToTs:     pgtype.Timestamptz{Time: to, Valid: true},
+	}); err != nil {
+		t.Fatalf("GetPerDailyConsistency() error = %v", err)
+	}
+
+	if len(db.calls) != 2 {
+		t.Fatalf("database calls = %d, want 2", len(db.calls))
+	}
+	seriesStmt := db.calls[0].statement
+	if !strings.Contains(seriesStmt, "AT TIME ZONE $1::text") || !strings.Contains(seriesStmt, "user_id = $2") {
+		t.Errorf("series statement missing timezone bucketing or ownership predicate: %q", seriesStmt)
+	}
+	perDailyStmt := db.calls[1].statement
+	if !strings.Contains(perDailyStmt, "LEFT JOIN dailies") || !strings.Contains(perDailyStmt, "NULLS LAST") || !strings.Contains(perDailyStmt, "LIMIT $2::int") {
+		t.Errorf("per-daily statement missing join, NULLS LAST sort, or bounded limit: %q", perDailyStmt)
 	}
 }
