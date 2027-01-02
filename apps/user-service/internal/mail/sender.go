@@ -27,9 +27,19 @@ type VerificationEmail struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// Sender is the narrow delivery boundary used by email verification flows.
+// EmailChangedNotice contains the data required to notify a user's previous
+// email address after an email change has been confirmed.
+type EmailChangedNotice struct {
+	ToEmail   string    `json:"to_email"`
+	Username  string    `json:"username"`
+	ChangedAt time.Time `json:"changed_at"`
+}
+
+// Sender is the narrow delivery boundary used by email verification and
+// email-change flows.
 type Sender interface {
 	SendVerification(ctx context.Context, msg VerificationEmail) error
+	SendEmailChangedNotice(ctx context.Context, msg EmailChangedNotice) error
 }
 
 // Config configures the mail provider selected by NewSenderFromEnv.
@@ -107,9 +117,11 @@ func envOr(key, fallback string) string {
 
 // MemorySink is an in-memory thread-safe Sender for unit and integration tests.
 type MemorySink struct {
-	mu       sync.Mutex
-	messages []VerificationEmail
-	err      error
+	mu        sync.Mutex
+	messages  []VerificationEmail
+	notices   []EmailChangedNotice
+	err       error
+	noticeErr error
 }
 
 // NewMemorySink creates an empty MemorySink.
@@ -117,11 +129,20 @@ func NewMemorySink() *MemorySink {
 	return &MemorySink{}
 }
 
-// SetError configures MemorySink to fail subsequent SendVerification calls with err.
+// SetError configures MemorySink to fail subsequent SendVerification and
+// SendEmailChangedNotice calls with err.
 func (s *MemorySink) SetError(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.err = err
+}
+
+// SetNoticeError configures MemorySink to fail subsequent SendEmailChangedNotice
+// calls with err independently of SendVerification.
+func (s *MemorySink) SetNoticeError(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.noticeErr = err
 }
 
 // SendVerification records msg or returns the configured error.
@@ -138,7 +159,24 @@ func (s *MemorySink) SendVerification(ctx context.Context, msg VerificationEmail
 	return nil
 }
 
-// Messages returns a snapshot copy of all recorded messages.
+// SendEmailChangedNotice records msg or returns the configured error.
+func (s *MemorySink) SendEmailChangedNotice(ctx context.Context, msg EmailChangedNotice) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.noticeErr != nil {
+		return s.noticeErr
+	}
+	if s.err != nil {
+		return s.err
+	}
+	s.notices = append(s.notices, msg)
+	return nil
+}
+
+// Messages returns a snapshot copy of all recorded verification messages.
 func (s *MemorySink) Messages() []VerificationEmail {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,12 +185,23 @@ func (s *MemorySink) Messages() []VerificationEmail {
 	return out
 }
 
-// Reset clears all recorded messages and any configured error.
+// Notices returns a snapshot copy of all recorded email-changed notices.
+func (s *MemorySink) Notices() []EmailChangedNotice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]EmailChangedNotice, len(s.notices))
+	copy(out, s.notices)
+	return out
+}
+
+// Reset clears all recorded messages, notices, and any configured errors.
 func (s *MemorySink) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.messages = nil
+	s.notices = nil
 	s.err = nil
+	s.noticeErr = nil
 }
 
 // LocalSink writes verification emails as JSON files into a local directory.
@@ -167,6 +216,15 @@ func NewLocalSink(dir string) *LocalSink {
 
 // SendVerification persists msg as a JSON file in LocalSink's directory.
 func (s *LocalSink) SendVerification(ctx context.Context, msg VerificationEmail) error {
+	return s.writeJSON(ctx, "", msg)
+}
+
+// SendEmailChangedNotice persists msg as a JSON file in LocalSink's directory.
+func (s *LocalSink) SendEmailChangedNotice(ctx context.Context, msg EmailChangedNotice) error {
+	return s.writeJSON(ctx, "notice-", msg)
+}
+
+func (s *LocalSink) writeJSON(ctx context.Context, prefix string, msg any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -177,7 +235,7 @@ func (s *LocalSink) SendVerification(ctx context.Context, msg VerificationEmail)
 	if _, err := rand.Read(suffix); err != nil {
 		return fmt.Errorf("mail: generate sink filename: %w", err)
 	}
-	name := fmt.Sprintf("%d-%s.json", time.Now().UTC().UnixNano(), hex.EncodeToString(suffix))
+	name := fmt.Sprintf("%s%d-%s.json", prefix, time.Now().UTC().UnixNano(), hex.EncodeToString(suffix))
 	payload, err := json.MarshalIndent(msg, "", "  ")
 	if err != nil {
 		return fmt.Errorf("mail: marshal sink payload: %w", err)
@@ -210,6 +268,15 @@ func NewSMTPSender(addr, from, user, pass string) *SMTPSender {
 
 // SendVerification sends a plain-text verification email over SMTP.
 func (s *SMTPSender) SendVerification(ctx context.Context, msg VerificationEmail) error {
+	return s.sendPlainText(ctx, msg.ToEmail, "Verify your Galaxify email", formatVerificationBody(msg))
+}
+
+// SendEmailChangedNotice sends a plain-text security notice to the previous email over SMTP.
+func (s *SMTPSender) SendEmailChangedNotice(ctx context.Context, msg EmailChangedNotice) error {
+	return s.sendPlainText(ctx, msg.ToEmail, "Your Galaxify email address was changed", formatEmailChangedBody(msg))
+}
+
+func (s *SMTPSender) sendPlainText(ctx context.Context, toEmail, subject, body string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -221,12 +288,11 @@ func (s *SMTPSender) SendVerification(ctx context.Context, msg VerificationEmail
 		}
 		auth = smtp.PlainAuth("", s.user, s.pass, host)
 	}
-	body := formatVerificationBody(msg)
 	raw := fmt.Sprintf(
-		"From: %s\r\nTo: %s\r\nSubject: Verify your Galaxify email\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
-		s.from, msg.ToEmail, body,
+		"From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
+		s.from, toEmail, subject, body,
 	)
-	if err := s.sendMail(s.addr, auth, s.from, []string{msg.ToEmail}, []byte(raw)); err != nil {
+	if err := s.sendMail(s.addr, auth, s.from, []string{toEmail}, []byte(raw)); err != nil {
 		return fmt.Errorf("mail: smtp delivery failed: %w", err)
 	}
 	return nil
@@ -259,13 +325,14 @@ type httpPayload struct {
 	Subject   string `json:"subject"`
 	Text      string `json:"text"`
 	Username  string `json:"username"`
-	VerifyURL string `json:"verify_url"`
-	ExpiresAt string `json:"expires_at"`
+	VerifyURL string `json:"verify_url,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+	ChangedAt string `json:"changed_at,omitempty"`
 }
 
 // SendVerification posts the verification email payload to the configured HTTP endpoint.
 func (s *HTTPSender) SendVerification(ctx context.Context, msg VerificationEmail) error {
-	payload := httpPayload{
+	return s.postPayload(ctx, httpPayload{
 		From:      s.from,
 		To:        msg.ToEmail,
 		Subject:   "Verify your Galaxify email",
@@ -273,7 +340,22 @@ func (s *HTTPSender) SendVerification(ctx context.Context, msg VerificationEmail
 		Username:  msg.Username,
 		VerifyURL: msg.VerifyURL,
 		ExpiresAt: msg.ExpiresAt.UTC().Format(time.RFC3339),
-	}
+	})
+}
+
+// SendEmailChangedNotice posts the email-changed security notice to the configured HTTP endpoint.
+func (s *HTTPSender) SendEmailChangedNotice(ctx context.Context, msg EmailChangedNotice) error {
+	return s.postPayload(ctx, httpPayload{
+		From:      s.from,
+		To:        msg.ToEmail,
+		Subject:   "Your Galaxify email address was changed",
+		Text:      formatEmailChangedBody(msg),
+		Username:  msg.Username,
+		ChangedAt: msg.ChangedAt.UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *HTTPSender) postPayload(ctx context.Context, payload httpPayload) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("mail: marshal http payload: %w", err)
@@ -306,5 +388,13 @@ func formatVerificationBody(msg VerificationEmail) string {
 		msg.Username,
 		msg.VerifyURL,
 		msg.ExpiresAt.UTC().Format(time.RFC3339),
+	)
+}
+
+func formatEmailChangedBody(msg EmailChangedNotice) string {
+	return fmt.Sprintf(
+		"Hello %s,\n\nYour Galaxify account email address was changed at %s.\n\nIf you did not authorize this change, please contact support immediately.\n",
+		msg.Username,
+		msg.ChangedAt.UTC().Format(time.RFC3339),
 	)
 }

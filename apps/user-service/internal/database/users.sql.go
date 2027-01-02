@@ -23,7 +23,7 @@ func (q *Queries) DeleteUserByID(ctx context.Context, id pgtype.UUID) error {
 
 const getUserByEmail = `-- name: GetUserByEmail :one
 SELECT id, email, username, password_hash, created_at, updated_at, email_verified, email_verified_at FROM users
-WHERE email = $1
+WHERE LOWER(TRIM(email)) = $1
 `
 
 func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error) {
@@ -44,7 +44,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 
 const getUserByEmailForUpdate = `-- name: GetUserByEmailForUpdate :one
 SELECT id, email, username, password_hash, created_at, updated_at, email_verified, email_verified_at FROM users
-WHERE email = $1
+WHERE LOWER(TRIM(email)) = $1
 FOR UPDATE
 `
 
@@ -107,6 +107,18 @@ func (q *Queries) GetUserByIDForUpdate(ctx context.Context, id pgtype.UUID) (Use
 	return i, err
 }
 
+const getUserIDByNormalizedEmail = `-- name: GetUserIDByNormalizedEmail :one
+SELECT id FROM users
+WHERE LOWER(TRIM(email)) = $1
+`
+
+func (q *Queries) GetUserIDByNormalizedEmail(ctx context.Context, email string) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getUserIDByNormalizedEmail, email)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const insertUser = `-- name: InsertUser :one
 INSERT INTO users (id, email, username, password_hash)
 VALUES ($1, $2, $3, $4)
@@ -162,20 +174,23 @@ func (q *Queries) MarkUserEmailVerified(ctx context.Context, arg MarkUserEmailVe
 	return result.RowsAffected(), nil
 }
 
-const updateUserUsername = `-- name: UpdateUserUsername :one
+const updateUserEmailVerified = `-- name: UpdateUserEmailVerified :one
 UPDATE users
-SET username = $1, updated_at = now()
+SET email = $1,
+    email_verified = true,
+    email_verified_at = now(),
+    updated_at = now()
 WHERE id = $2
 RETURNING id, email, username, password_hash, created_at, updated_at, email_verified, email_verified_at
 `
 
-type UpdateUserUsernameParams struct {
-	Username string
-	ID       pgtype.UUID
+type UpdateUserEmailVerifiedParams struct {
+	Email string
+	ID    pgtype.UUID
 }
 
-func (q *Queries) UpdateUserUsername(ctx context.Context, arg UpdateUserUsernameParams) (User, error) {
-	row := q.db.QueryRow(ctx, updateUserUsername, arg.Username, arg.ID)
+func (q *Queries) UpdateUserEmailVerified(ctx context.Context, arg UpdateUserEmailVerifiedParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateUserEmailVerified, arg.Email, arg.ID)
 	var i User
 	err := row.Scan(
 		&i.ID,
@@ -204,4 +219,32 @@ type UpdateUserPasswordHashParams struct {
 func (q *Queries) UpdateUserPasswordHash(ctx context.Context, arg UpdateUserPasswordHashParams) error {
 	_, err := q.db.Exec(ctx, updateUserPasswordHash, arg.PasswordHash, arg.ID)
 	return err
+}
+
+const updateUserUsername = `-- name: UpdateUserUsername :one
+UPDATE users
+SET username = $1, updated_at = now()
+WHERE id = $2
+RETURNING id, email, username, password_hash, created_at, updated_at, email_verified, email_verified_at
+`
+
+type UpdateUserUsernameParams struct {
+	Username string
+	ID       pgtype.UUID
+}
+
+func (q *Queries) UpdateUserUsername(ctx context.Context, arg UpdateUserUsernameParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateUserUsername, arg.Username, arg.ID)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Username,
+		&i.PasswordHash,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.EmailVerified,
+		&i.EmailVerifiedAt,
+	)
+	return i, err
 }

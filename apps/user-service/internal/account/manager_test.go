@@ -66,11 +66,12 @@ func (f *fakeTxStarter) Begin(context.Context) (pgx.Tx, error) {
 }
 
 type fakeStore struct {
-	insertUser         func(context.Context, database.InsertUserParams) (database.User, error)
-	getUserByID        func(context.Context, pgtype.UUID) (database.User, error)
-	updateUserUsername func(context.Context, database.UpdateUserUsernameParams) (database.User, error)
-	deleteUserByID     func(context.Context, pgtype.UUID) error
-	insertOutbox       func(context.Context, database.InsertOutboxParams) error
+	insertUser                         func(context.Context, database.InsertUserParams) (database.User, error)
+	getUserByID                        func(context.Context, pgtype.UUID) (database.User, error)
+	updateUserUsername                 func(context.Context, database.UpdateUserUsernameParams) (database.User, error)
+	deleteUserByID                     func(context.Context, pgtype.UUID) error
+	insertOutbox                       func(context.Context, database.InsertOutboxParams) error
+	getActiveEmailChangeRequestForUser func(context.Context, database.GetActiveEmailChangeRequestForUserParams) (database.EmailChangeRequest, error)
 }
 
 func (f *fakeStore) InsertUser(ctx context.Context, arg database.InsertUserParams) (database.User, error) {
@@ -106,6 +107,13 @@ func (f *fakeStore) InsertOutbox(ctx context.Context, arg database.InsertOutboxP
 		return f.insertOutbox(ctx, arg)
 	}
 	return errors.New("unexpected InsertOutbox call")
+}
+
+func (f *fakeStore) GetActiveEmailChangeRequestForUser(ctx context.Context, arg database.GetActiveEmailChangeRequestForUserParams) (database.EmailChangeRequest, error) {
+	if f.getActiveEmailChangeRequestForUser != nil {
+		return f.getActiveEmailChangeRequestForUser(ctx, arg)
+	}
+	return database.EmailChangeRequest{}, pgx.ErrNoRows
 }
 
 func tracedRequestContext(reqID string) context.Context {
@@ -183,6 +191,31 @@ func TestManager_Get(t *testing.T) {
 			check: func(t *testing.T, got Account) {
 				if got.EmailVerified || got.EmailVerifiedAt != nil {
 					t.Errorf("verification = %v / %v, want false / nil", got.EmailVerified, got.EmailVerifiedAt)
+				}
+			},
+		},
+		{
+			name: "returns pending email when active request exists",
+			setup: func(s *fakeStore) {
+				s.getUserByID = func(_ context.Context, id pgtype.UUID) (database.User, error) {
+					return database.User{
+						ID:        pgID,
+						Email:     "pilot@example.com",
+						Username:  "spacecadet",
+						CreatedAt: pgtype.Timestamptz{Time: createdAt, Valid: true},
+						UpdatedAt: pgtype.Timestamptz{Time: updatedAt, Valid: true},
+					}, nil
+				}
+				s.getActiveEmailChangeRequestForUser = func(_ context.Context, arg database.GetActiveEmailChangeRequestForUserParams) (database.EmailChangeRequest, error) {
+					if arg.UserID != pgID {
+						t.Errorf("pending email lookup user_id = %v, want %v", arg.UserID, pgID)
+					}
+					return database.EmailChangeRequest{NewEmail: "new@example.com"}, nil
+				}
+			},
+			check: func(t *testing.T, got Account) {
+				if got.PendingEmail == nil || *got.PendingEmail != "new@example.com" {
+					t.Errorf("PendingEmail = %v, want new@example.com", got.PendingEmail)
 				}
 			},
 		},
@@ -395,6 +428,17 @@ func TestManager_Register(t *testing.T) {
 			checkRoll: true,
 		},
 		{
+			name: "maps normalized email unique index violation to ErrEmailTaken",
+			setup: func(s *fakeStore, _ *fakeTxStarter) {
+				s.insertUser = func(context.Context, database.InsertUserParams) (database.User, error) {
+					return database.User{}, &pgconn.PgError{Code: "23505", ConstraintName: "users_email_lower_idx"}
+				}
+			},
+			wantErr:   ErrEmailTaken,
+			noCommit:  true,
+			checkRoll: true,
+		},
+		{
 			name: "maps username unique violation to ErrUsernameTaken",
 			setup: func(s *fakeStore, _ *fakeTxStarter) {
 				s.insertUser = func(context.Context, database.InsertUserParams) (database.User, error) {
@@ -536,6 +580,25 @@ func TestManager_UpdateUsername(t *testing.T) {
 			check: func(t *testing.T, got Account) {
 				if got.ID != userID || got.Username != "new_name" {
 					t.Errorf("account = %+v", got)
+				}
+			},
+		},
+		{
+			name: "updates username and preserves pending email",
+			setup: func(s *fakeStore) {
+				s.updateUserUsername = func(_ context.Context, arg database.UpdateUserUsernameParams) (database.User, error) {
+					return database.User{ID: pgID, Email: "pilot@example.com", Username: arg.Username}, nil
+				}
+				s.getActiveEmailChangeRequestForUser = func(_ context.Context, arg database.GetActiveEmailChangeRequestForUserParams) (database.EmailChangeRequest, error) {
+					if arg.UserID != pgID {
+						t.Errorf("pending email lookup user_id = %v, want %v", arg.UserID, pgID)
+					}
+					return database.EmailChangeRequest{NewEmail: "new@example.com"}, nil
+				}
+			},
+			check: func(t *testing.T, got Account) {
+				if got.PendingEmail == nil || *got.PendingEmail != "new@example.com" {
+					t.Errorf("PendingEmail = %v, want new@example.com", got.PendingEmail)
 				}
 			},
 		},

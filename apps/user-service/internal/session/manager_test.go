@@ -91,6 +91,10 @@ func (s *memorySessionStore) UpdateUserPasswordHash(context.Context, database.Up
 	return nil
 }
 
+func (s *memorySessionStore) GetActiveEmailChangeRequestForUser(context.Context, database.GetActiveEmailChangeRequestForUserParams) (database.EmailChangeRequest, error) {
+	return database.EmailChangeRequest{}, pgx.ErrNoRows
+}
+
 // noOpTx is sufficient because manager tests use an in-memory store; production
 // transaction behavior is supplied by pgxpool and verified through the manager seam.
 type noOpTx struct{ pgx.Tx }
@@ -268,4 +272,7 @@ func (failingStore) GetUserByEmailForUpdate(context.Context, string) (database.U
 }
 func (failingStore) UpdateUserPasswordHash(context.Context, database.UpdateUserPasswordHashParams) error {
 	return nil
+}
+func (failingStore) GetActiveEmailChangeRequestForUser(context.Context, database.GetActiveEmailChangeRequestForUserParams) (database.EmailChangeRequest, error) {
+	return database.EmailChangeRequest{}, pgx.ErrNoRows
 }

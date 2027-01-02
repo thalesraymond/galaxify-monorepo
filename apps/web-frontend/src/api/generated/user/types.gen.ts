@@ -57,6 +57,10 @@ export type UserResponse = {
      */
     email_verified_at: string | null;
     /**
+     * Normalized target email of an active non-expired email-change request, or null when none is pending.
+     */
+    pending_email: string | null;
+    /**
      * RFC3339 timestamp.
      */
     created_at: string;
@@ -64,6 +68,28 @@ export type UserResponse = {
      * RFC3339 timestamp.
      */
     updated_at: string;
+};
+
+export type RequestEmailChangeRequest = {
+    /**
+     * Normalized to lower case by the service.
+     */
+    new_email: string;
+    current_password: string;
+};
+
+export type EmailChangeSentResponse = {
+    status: 'sent';
+    pending_email: string;
+};
+
+export type ConfirmEmailChangeRequest = {
+    token: string;
+};
+
+export type ConfirmEmailChangeResponse = {
+    email: string;
+    email_verified: boolean;
 };
 
 export type ResendEmailVerificationResponse = {
@@ -188,7 +214,7 @@ export type UserSignupErrors = {
      */
     422: ErrorResponse;
     /**
-     * Too many requests. Codes: USER_RATE_LIMITED, USER_VERIFICATION_RATE_LIMITED.
+     * Too many requests. Codes: USER_RATE_LIMITED, USER_VERIFICATION_RATE_LIMITED, USER_EMAIL_CHANGE_RATE_LIMITED.
      */
     429: ErrorResponse;
     /**
@@ -380,7 +406,7 @@ export type UserConfirmEmailVerificationErrors = {
      */
     422: ErrorResponse;
     /**
-     * Too many requests. Codes: USER_RATE_LIMITED, USER_VERIFICATION_RATE_LIMITED.
+     * Too many requests. Codes: USER_RATE_LIMITED, USER_VERIFICATION_RATE_LIMITED, USER_EMAIL_CHANGE_RATE_LIMITED.
      */
     429: ErrorResponse;
     /**
@@ -403,6 +429,63 @@ export type UserConfirmEmailVerificationResponses = {
 };
 
 export type UserConfirmEmailVerificationResponse = UserConfirmEmailVerificationResponses[keyof UserConfirmEmailVerificationResponses];
+
+export type UserConfirmEmailChangeData = {
+    body: ConfirmEmailChangeRequest;
+    headers?: {
+        /**
+         * Optional client-supplied correlation ID. When absent the middleware
+         * generates a UUID v4. Echoed back on the response.
+         *
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/auth/email-change/confirm';
+};
+
+export type UserConfirmEmailChangeErrors = {
+    /**
+     * Email-change token is invalid or revoked. Code USER_EMAIL_CHANGE_TOKEN_INVALID.
+     */
+    400: ErrorResponse;
+    /**
+     * Email-change confirmation conflict. Codes: USER_EMAIL_CHANGE_TOKEN_REUSED, USER_EMAIL_TAKEN.
+     */
+    409: ErrorResponse;
+    /**
+     * Email-change token has expired. Code USER_EMAIL_CHANGE_TOKEN_EXPIRED.
+     */
+    410: ErrorResponse;
+    /**
+     * Request validation failed. `details.field_errors` is populated; the malformed-JSON field is `body`.
+     */
+    422: ErrorResponse;
+    /**
+     * Too many requests. Codes: USER_RATE_LIMITED, USER_VERIFICATION_RATE_LIMITED, USER_EMAIL_CHANGE_RATE_LIMITED.
+     */
+    429: ErrorResponse;
+    /**
+     * Unexpected server error. Code INTERNAL_ERROR.
+     */
+    500: ErrorResponse;
+    /**
+     * Any error not covered by a more specific response.
+     */
+    default: ErrorResponse;
+};
+
+export type UserConfirmEmailChangeError = UserConfirmEmailChangeErrors[keyof UserConfirmEmailChangeErrors];
+
+export type UserConfirmEmailChangeResponses = {
+    /**
+     * Email changed and verified; all refresh sessions revoked.
+     */
+    200: ConfirmEmailChangeResponse;
+};
+
+export type UserConfirmEmailChangeResponse = UserConfirmEmailChangeResponses[keyof UserConfirmEmailChangeResponses];
 
 export type UserJwksData = {
     body?: never;
@@ -589,7 +672,7 @@ export type UserResendEmailVerificationErrors = {
      */
     401: ErrorResponse;
     /**
-     * Too many requests. Codes: USER_RATE_LIMITED, USER_VERIFICATION_RATE_LIMITED.
+     * Too many requests. Codes: USER_RATE_LIMITED, USER_VERIFICATION_RATE_LIMITED, USER_EMAIL_CHANGE_RATE_LIMITED.
      */
     429: ErrorResponse;
     /**
@@ -620,6 +703,157 @@ export type UserResendEmailVerificationResponses = {
 };
 
 export type UserResendEmailVerificationResponse = UserResendEmailVerificationResponses[keyof UserResendEmailVerificationResponses];
+
+export type UserCancelEmailChangeData = {
+    body?: never;
+    headers?: {
+        /**
+         * Optional client-supplied correlation ID. When absent the middleware
+         * generates a UUID v4. Echoed back on the response.
+         *
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/users/me/email-change';
+};
+
+export type UserCancelEmailChangeErrors = {
+    /**
+     * The request is not authenticated. Codes: AUTH_MISSING_HEADER, AUTH_INVALID_TOKEN, AUTH_MISSING_KID, AUTH_UNKNOWN_KID, USER_INVALID_CREDENTIALS.
+     */
+    401: ErrorResponse;
+    /**
+     * Unexpected server error. Code INTERNAL_ERROR.
+     */
+    500: ErrorResponse;
+    /**
+     * Any error not covered by a more specific response.
+     */
+    default: ErrorResponse;
+};
+
+export type UserCancelEmailChangeError = UserCancelEmailChangeErrors[keyof UserCancelEmailChangeErrors];
+
+export type UserCancelEmailChangeResponses = {
+    /**
+     * Any active pending email change was cancelled (idempotent).
+     */
+    204: void;
+};
+
+export type UserCancelEmailChangeResponse = UserCancelEmailChangeResponses[keyof UserCancelEmailChangeResponses];
+
+export type UserRequestEmailChangeData = {
+    body: RequestEmailChangeRequest;
+    headers?: {
+        /**
+         * Optional client-supplied correlation ID. When absent the middleware
+         * generates a UUID v4. Echoed back on the response.
+         *
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/users/me/email-change';
+};
+
+export type UserRequestEmailChangeErrors = {
+    /**
+     * The request is not authenticated. Codes: AUTH_MISSING_HEADER, AUTH_INVALID_TOKEN, AUTH_MISSING_KID, AUTH_UNKNOWN_KID, USER_INVALID_CREDENTIALS.
+     */
+    401: ErrorResponse;
+    /**
+     * A uniqueness constraint failed. Codes: USER_EMAIL_TAKEN, USER_USERNAME_TAKEN.
+     */
+    409: ErrorResponse;
+    /**
+     * Request validation failed. `details.field_errors` is populated; the malformed-JSON field is `body`.
+     */
+    422: ErrorResponse;
+    /**
+     * Too many requests. Codes: USER_RATE_LIMITED, USER_VERIFICATION_RATE_LIMITED, USER_EMAIL_CHANGE_RATE_LIMITED.
+     */
+    429: ErrorResponse;
+    /**
+     * Unexpected server error. Code INTERNAL_ERROR.
+     */
+    500: ErrorResponse;
+    /**
+     * Email delivery provider is temporarily unavailable. Code USER_EMAIL_DELIVERY_UNAVAILABLE.
+     */
+    503: ErrorResponse;
+    /**
+     * Any error not covered by a more specific response.
+     */
+    default: ErrorResponse;
+};
+
+export type UserRequestEmailChangeError = UserRequestEmailChangeErrors[keyof UserRequestEmailChangeErrors];
+
+export type UserRequestEmailChangeResponses = {
+    /**
+     * Confirmation challenge queued for delivery to the replacement email.
+     */
+    202: EmailChangeSentResponse;
+};
+
+export type UserRequestEmailChangeResponse = UserRequestEmailChangeResponses[keyof UserRequestEmailChangeResponses];
+
+export type UserResendEmailChangeData = {
+    body?: never;
+    headers?: {
+        /**
+         * Optional client-supplied correlation ID. When absent the middleware
+         * generates a UUID v4. Echoed back on the response.
+         *
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/users/me/email-change/resend';
+};
+
+export type UserResendEmailChangeErrors = {
+    /**
+     * The request is not authenticated. Codes: AUTH_MISSING_HEADER, AUTH_INVALID_TOKEN, AUTH_MISSING_KID, AUTH_UNKNOWN_KID, USER_INVALID_CREDENTIALS.
+     */
+    401: ErrorResponse;
+    /**
+     * Email-change resend conflict. Codes: USER_EMAIL_CHANGE_NOT_PENDING, USER_EMAIL_TAKEN.
+     */
+    409: ErrorResponse;
+    /**
+     * Too many requests. Codes: USER_RATE_LIMITED, USER_VERIFICATION_RATE_LIMITED, USER_EMAIL_CHANGE_RATE_LIMITED.
+     */
+    429: ErrorResponse;
+    /**
+     * Unexpected server error. Code INTERNAL_ERROR.
+     */
+    500: ErrorResponse;
+    /**
+     * Email delivery provider is temporarily unavailable. Code USER_EMAIL_DELIVERY_UNAVAILABLE.
+     */
+    503: ErrorResponse;
+    /**
+     * Any error not covered by a more specific response.
+     */
+    default: ErrorResponse;
+};
+
+export type UserResendEmailChangeError = UserResendEmailChangeErrors[keyof UserResendEmailChangeErrors];
+
+export type UserResendEmailChangeResponses = {
+    /**
+     * Replacement confirmation challenge queued for delivery.
+     */
+    202: EmailChangeSentResponse;
+};
+
+export type UserResendEmailChangeResponse = UserResendEmailChangeResponses[keyof UserResendEmailChangeResponses];
 
 export type UserChangePasswordData = {
     body: ChangePasswordRequest;

@@ -11,8 +11,10 @@ import (
 )
 
 type Querier interface {
+	ConsumeEmailChangeRequest(ctx context.Context, id int64) error
 	ConsumeEmailVerificationToken(ctx context.Context, id int64) error
 	CountAndOldestPendingOutbox(ctx context.Context) (CountAndOldestPendingOutboxRow, error)
+	DeleteEmailChangeRequestByID(ctx context.Context, id int64) error
 	DeleteEmailVerificationTokenByID(ctx context.Context, id int64) error
 	DeleteExpiredRefreshTokens(ctx context.Context) error
 	DeleteOldProcessedEvents(ctx context.Context) (int64, error)
@@ -20,8 +22,12 @@ type Querier interface {
 	DeleteRefreshTokensByUserID(ctx context.Context, userID pgtype.UUID) error
 	DeleteUserByID(ctx context.Context, id pgtype.UUID) error
 	DemoteActiveKeyToVerifyOnly(ctx context.Context, verifyUntil pgtype.Timestamptz) (JwtKey, error)
+	GetActiveEmailChangeRequestForUser(ctx context.Context, arg GetActiveEmailChangeRequestForUserParams) (EmailChangeRequest, error)
 	GetActiveSigningKey(ctx context.Context) (JwtKey, error)
 	GetActiveSigningKeyForUpdate(ctx context.Context) (JwtKey, error)
+	GetEmailChangeRequestByHash(ctx context.Context, tokenHash string) (EmailChangeRequest, error)
+	GetEmailChangeRequestByHashForUpdate(ctx context.Context, tokenHash string) (EmailChangeRequest, error)
+	GetEmailVerificationTokenByHash(ctx context.Context, tokenHash string) (EmailVerificationToken, error)
 	GetEmailVerificationTokenByHashForUpdate(ctx context.Context, tokenHash string) (EmailVerificationToken, error)
 	GetRefreshTokenByToken(ctx context.Context, token string) (RefreshToken, error)
 	GetRefreshTokenByTokenForUpdate(ctx context.Context, token string) (RefreshToken, error)
@@ -30,8 +36,10 @@ type Querier interface {
 	GetUserByEmailForUpdate(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
 	GetUserByIDForUpdate(ctx context.Context, id pgtype.UUID) (User, error)
+	GetUserIDByNormalizedEmail(ctx context.Context, email string) (pgtype.UUID, error)
 	InsertActiveSigningKey(ctx context.Context, arg InsertActiveSigningKeyParams) (JwtKey, error)
 	InsertActiveSigningKeyIfNone(ctx context.Context, arg InsertActiveSigningKeyIfNoneParams) (JwtKey, error)
+	InsertEmailChangeRequest(ctx context.Context, arg InsertEmailChangeRequestParams) (EmailChangeRequest, error)
 	InsertEmailVerificationToken(ctx context.Context, arg InsertEmailVerificationTokenParams) (EmailVerificationToken, error)
 	InsertOutbox(ctx context.Context, arg InsertOutboxParams) error
 	InsertProcessedEvent(ctx context.Context, eventID pgtype.UUID) (int64, error)
@@ -39,14 +47,19 @@ type Querier interface {
 	InsertUser(ctx context.Context, arg InsertUserParams) (User, error)
 	ListPendingOutbox(ctx context.Context, limit int32) ([]Outbox, error)
 	ListPublishableKeys(ctx context.Context) ([]JwtKey, error)
+	ListRecentEmailChangeRequestTimesForUser(ctx context.Context, arg ListRecentEmailChangeRequestTimesForUserParams) ([]pgtype.Timestamptz, error)
 	ListRecentEmailVerificationTokenTimesForUser(ctx context.Context, arg ListRecentEmailVerificationTokenTimesForUserParams) ([]pgtype.Timestamptz, error)
 	ListSigningKeyStatuses(ctx context.Context) ([]ListSigningKeyStatusesRow, error)
 	MarkOutboxPublished(ctx context.Context, id int64) error
 	MarkRefreshTokenUsed(ctx context.Context, id int64) error
 	MarkUserEmailVerified(ctx context.Context, arg MarkUserEmailVerifiedParams) (int64, error)
+	RevokeActiveEmailChangeRequestsForUser(ctx context.Context, userID pgtype.UUID) error
 	RevokeActiveEmailVerificationTokensForUser(ctx context.Context, userID pgtype.UUID) error
 	RevokeKeyByKid(ctx context.Context, kid string) (JwtKey, error)
+	RevokeOlderActiveEmailChangeRequestsForUser(ctx context.Context, arg RevokeOlderActiveEmailChangeRequestsForUserParams) error
+	RevokeOtherActiveEmailChangeRequestsForUser(ctx context.Context, arg RevokeOtherActiveEmailChangeRequestsForUserParams) error
 	SweepExpiredVerifyOnlyKeys(ctx context.Context) error
+	UpdateUserEmailVerified(ctx context.Context, arg UpdateUserEmailVerifiedParams) (User, error)
 	UpdateUserPasswordHash(ctx context.Context, arg UpdateUserPasswordHashParams) error
 	UpdateUserUsername(ctx context.Context, arg UpdateUserUsernameParams) (User, error)
 }
