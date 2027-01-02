@@ -966,7 +966,7 @@ export class MockBackend {
    */
   private resolveCurrentExpeditionIfDue(): void {
     const current = this.findCurrentExpedition()
-    if (current === undefined) {
+    if (current === undefined || current.resolve_at === null) {
       return
     }
     const resolveAtMs = Date.parse(current.resolve_at)

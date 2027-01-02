@@ -11,6 +11,37 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const confirmFunding = `-- name: ConfirmFunding :one
+UPDATE expeditions
+SET status = 'IN_FLIGHT',
+    success_chance = $2,
+    resolve_at = $3
+WHERE id = $1 AND status = 'FUNDING_PENDING'
+RETURNING id, user_id, materials_invested, success_chance, resolve_at, status, created_at, resolved_at
+`
+
+type ConfirmFundingParams struct {
+	ID            pgtype.UUID
+	SuccessChance float64
+	ResolveAt     pgtype.Timestamptz
+}
+
+func (q *Queries) ConfirmFunding(ctx context.Context, arg ConfirmFundingParams) (Expedition, error) {
+	row := q.db.QueryRow(ctx, confirmFunding, arg.ID, arg.SuccessChance, arg.ResolveAt)
+	var i Expedition
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.MaterialsInvested,
+		&i.SuccessChance,
+		&i.ResolveAt,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ResolvedAt,
+	)
+	return i, err
+}
+
 const getByID = `-- name: GetByID :one
 SELECT id, user_id, materials_invested, success_chance, resolve_at, status, created_at, resolved_at FROM expeditions
 WHERE id = $1
@@ -60,7 +91,7 @@ func (q *Queries) GetByIDAndUser(ctx context.Context, arg GetByIDAndUserParams) 
 
 const getCurrentByUser = `-- name: GetCurrentByUser :one
 SELECT id, user_id, materials_invested, success_chance, resolve_at, status, created_at, resolved_at FROM expeditions
-WHERE user_id = $1 AND status = 'IN_FLIGHT'
+WHERE user_id = $1 AND status IN ('FUNDING_PENDING', 'IN_FLIGHT')
 ORDER BY created_at DESC
 LIMIT 1
 `
@@ -81,10 +112,32 @@ func (q *Queries) GetCurrentByUser(ctx context.Context, userID pgtype.UUID) (Exp
 	return i, err
 }
 
+const getForUpdateByID = `-- name: GetForUpdateByID :one
+SELECT id, user_id, materials_invested, success_chance, resolve_at, status, created_at, resolved_at FROM expeditions
+WHERE id = $1
+FOR UPDATE
+`
+
+func (q *Queries) GetForUpdateByID(ctx context.Context, id pgtype.UUID) (Expedition, error) {
+	row := q.db.QueryRow(ctx, getForUpdateByID, id)
+	var i Expedition
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.MaterialsInvested,
+		&i.SuccessChance,
+		&i.ResolveAt,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ResolvedAt,
+	)
+	return i, err
+}
+
 const getLastResolveAt = `-- name: GetLastResolveAt :one
 SELECT resolve_at FROM expeditions
-WHERE user_id = $1
-ORDER BY created_at DESC
+WHERE user_id = $1 AND status IN ('RESOLVED', 'FAILED')
+ORDER BY resolve_at DESC NULLS LAST
 LIMIT 1
 `
 
@@ -220,4 +273,27 @@ func (q *Queries) ListByUser(ctx context.Context, arg ListByUserParams) ([]Exped
 		return nil, err
 	}
 	return items, nil
+}
+
+const rejectFunding = `-- name: RejectFunding :one
+UPDATE expeditions
+SET status = 'FUNDING_REJECTED'
+WHERE id = $1 AND status = 'FUNDING_PENDING'
+RETURNING id, user_id, materials_invested, success_chance, resolve_at, status, created_at, resolved_at
+`
+
+func (q *Queries) RejectFunding(ctx context.Context, id pgtype.UUID) (Expedition, error) {
+	row := q.db.QueryRow(ctx, rejectFunding, id)
+	var i Expedition
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.MaterialsInvested,
+		&i.SuccessChance,
+		&i.ResolveAt,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ResolvedAt,
+	)
+	return i, err
 }

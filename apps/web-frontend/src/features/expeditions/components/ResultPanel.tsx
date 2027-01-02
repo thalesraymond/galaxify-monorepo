@@ -180,10 +180,12 @@ function ResultPending({
           <dt>Chance at launch</dt>
           <dd>{formatPercentChance(expedition.success_chance)}</dd>
         </div>
-        <div>
-          <dt>Resolves</dt>
-          <dd>{formatAbsoluteTime(expedition.resolve_at)}</dd>
-        </div>
+        {expedition.resolve_at !== null ? (
+          <div>
+            <dt>Resolves</dt>
+            <dd>{formatAbsoluteTime(expedition.resolve_at)}</dd>
+          </div>
+        ) : null}
       </dl>
       <ExpeditionTimeline expedition={expedition} />
     </ContentSurface>

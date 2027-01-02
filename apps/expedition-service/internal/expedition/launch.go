@@ -19,10 +19,14 @@ import (
 )
 
 const (
-	StatusInFlight    = "IN_FLIGHT"
-	EventTypeLaunched = "expedition.launched"
-	expeditionLength  = 7 * 24 * time.Hour
-	jitterRange       = 12 * time.Hour
+	StatusFundingPending  = "FUNDING_PENDING"
+	StatusFundingRejected = "FUNDING_REJECTED"
+	StatusInFlight        = "IN_FLIGHT"
+	StatusResolved        = "RESOLVED"
+	StatusFailed          = "FAILED"
+
+	expeditionLength = 7 * 24 * time.Hour
+	jitterRange      = 12 * time.Hour
 )
 
 var (
@@ -88,17 +92,14 @@ func WithClock(now func() time.Time) ManagerOption {
 	}
 }
 
-// WithJitter overrides resolve-time jitter generation.
-func WithJitter(jitter func() time.Duration) ManagerOption {
-	return func(manager *manager) {
-		if jitter != nil {
-			manager.jitter = jitter
-		}
-	}
+// DefaultLaunchJitter returns a uniform travel-window jitter in [-12h, +12h].
+func DefaultLaunchJitter() time.Duration {
+	return time.Duration(rand.Int64N(int64(2*jitterRange)+1)) - jitterRange
 }
 
-func defaultLaunchJitter() time.Duration {
-	return time.Duration(rand.Int64N(int64(2*jitterRange)+1)) - jitterRange
+// ComputeResolveAt anchors the 7-day travel window at funding confirmation time.
+func ComputeResolveAt(confirmedAt time.Time, jitter time.Duration) time.Time {
+	return confirmedAt.UTC().Add(expeditionLength + jitter)
 }
 
 func (manager *manager) Launch(ctx context.Context, userID uuid.UUID, input LaunchInput) (Record, error) {
@@ -133,8 +134,10 @@ func (manager *manager) Launch(ctx context.Context, userID uuid.UUID, input Laun
 	var lastResolveAt *time.Time
 	switch last, err := store.GetLastResolveAt(ctx, pgUserID); {
 	case err == nil:
-		resolvedAt := last.Time
-		lastResolveAt = &resolvedAt
+		if last.Valid {
+			resolvedAt := last.Time
+			lastResolveAt = &resolvedAt
+		}
 	case errors.Is(err, pgx.ErrNoRows):
 	default:
 		return Record{}, fmt.Errorf("get last expedition resolve time: %w", err)
@@ -146,13 +149,12 @@ func (manager *manager) Launch(ctx context.Context, userID uuid.UUID, input Laun
 	}
 
 	successChance := evaluation.successChance
-	resolveAt := now.Add(expeditionLength + manager.jitter())
 	row, err := store.InsertExpedition(ctx, database.InsertExpeditionParams{
 		UserID:            pgUserID,
 		MaterialsInvested: input.MaterialsInvested,
 		SuccessChance:     successChance,
-		ResolveAt:         pgtype.Timestamptz{Time: resolveAt, Valid: true},
-		Status:            StatusInFlight,
+		ResolveAt:         pgtype.Timestamptz{Valid: false},
+		Status:            StatusFundingPending,
 	})
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -162,25 +164,25 @@ func (manager *manager) Launch(ctx context.Context, userID uuid.UUID, input Laun
 		return Record{}, fmt.Errorf("insert expedition: %w", err)
 	}
 
-	payload, err := json.Marshal(events.ExpeditionLaunched{
-		Version:           1,
-		UserID:            userID.String(),
+	payload, err := json.Marshal(events.ExpeditionFundingRequested{
+		Version:           events.ExpeditionFundingVersion1,
 		ExpeditionID:      uuid.UUID(row.ID.Bytes).String(),
+		UserID:            userID.String(),
 		MaterialsInvested: int(input.MaterialsInvested),
-		SuccessChance:     successChance,
-		ResolveAt:         row.ResolveAt.Time.Format(time.RFC3339Nano),
 	})
 	if err != nil {
-		return Record{}, fmt.Errorf("marshal expedition launched event: %w", err)
+		return Record{}, fmt.Errorf("marshal expedition funding requested event: %w", err)
 	}
 	traceparent, tracestate := telemetry.InjectTraceContext(ctx)
 	if err := store.InsertOutbox(ctx, database.InsertOutboxParams{
-		EventID: pgUUID(uuid.New()), EventType: EventTypeLaunched, Payload: payload,
+		EventID:     pgUUID(uuid.New()),
+		EventType:   events.ExpeditionFundingRequestedEventType,
+		Payload:     payload,
 		RequestID:   pgtype.Text{String: input.RequestID, Valid: input.RequestID != ""},
 		Traceparent: pgtype.Text{String: traceparent, Valid: traceparent != ""},
 		Tracestate:  pgtype.Text{String: tracestate, Valid: tracestate != ""},
 	}); err != nil {
-		return Record{}, fmt.Errorf("insert expedition launched outbox event: %w", err)
+		return Record{}, fmt.Errorf("insert expedition funding requested outbox event: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {

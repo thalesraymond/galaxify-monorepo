@@ -65,7 +65,6 @@ func (m *launchStoreMock) InsertOutbox(ctx context.Context, arg database.InsertO
 func TestLaunchManagerLaunch(t *testing.T) {
 	userID, expeditionID := uuid.New(), uuid.New()
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
-	jitter := 3 * time.Hour
 	tx := &launchFakeTx{}
 	var outbox database.InsertOutboxParams
 	store := &launchStoreMock{
@@ -82,12 +81,11 @@ func TestLaunchManagerLaunch(t *testing.T) {
 			return pgtype.Timestamptz{}, pgx.ErrNoRows
 		},
 		insertExpedition: func(_ context.Context, arg database.InsertExpeditionParams) (database.Expedition, error) {
-			if arg.MaterialsInvested != 10 || arg.SuccessChance != 0.4 || arg.Status != StatusInFlight {
+			if arg.MaterialsInvested != 10 || arg.SuccessChance != 0.4 || arg.Status != StatusFundingPending {
 				t.Errorf("InsertExpedition args = %+v", arg)
 			}
-			wantResolveAt := now.Add(7*24*time.Hour + jitter)
-			if !arg.ResolveAt.Time.Equal(wantResolveAt) {
-				t.Errorf("resolve_at = %s, want %s", arg.ResolveAt.Time, wantResolveAt)
+			if arg.ResolveAt.Valid {
+				t.Errorf("resolve_at = %+v, want NULL while FUNDING_PENDING", arg.ResolveAt)
 			}
 			return database.Expedition{
 				ID: pgtype.UUID{Bytes: expeditionID, Valid: true}, UserID: arg.UserID, MaterialsInvested: arg.MaterialsInvested,
@@ -100,7 +98,7 @@ func TestLaunchManagerLaunch(t *testing.T) {
 			return nil
 		},
 	}
-	manager := NewManager(nil, launchTxStarter{tx: tx}, func(pgx.Tx) LaunchStore { return store }, WithClock(func() time.Time { return now }), WithJitter(func() time.Duration { return jitter }))
+	manager := NewManager(nil, launchTxStarter{tx: tx}, func(pgx.Tx) LaunchStore { return store }, WithClock(func() time.Time { return now }))
 
 	record, err := manager.Launch(t.Context(), userID, LaunchInput{MaterialsInvested: 10, RequestID: "launch-request"})
 	if err != nil {
@@ -109,20 +107,20 @@ func TestLaunchManagerLaunch(t *testing.T) {
 	if !tx.committed {
 		t.Error("transaction was not committed")
 	}
-	if record.SuccessChance != 0.4 || record.Status != StatusInFlight {
+	if record.SuccessChance != 0.4 || record.Status != StatusFundingPending || record.ResolveAt != nil {
 		t.Errorf("record = %+v", record)
 	}
-	if outbox.EventType != EventTypeLaunched || !outbox.EventID.Valid {
+	if outbox.EventType != events.ExpeditionFundingRequestedEventType || !outbox.EventID.Valid {
 		t.Errorf("outbox = %+v", outbox)
 	}
 	if !outbox.RequestID.Valid || outbox.RequestID.String != "launch-request" {
 		t.Errorf("outbox request ID = %+v, want launch-request", outbox.RequestID)
 	}
-	var payload events.ExpeditionLaunched
+	var payload events.ExpeditionFundingRequested
 	if err := json.Unmarshal(outbox.Payload, &payload); err != nil {
 		t.Fatalf("decode outbox payload: %v", err)
 	}
-	if payload.Version != 1 || payload.UserID != userID.String() || payload.ExpeditionID != expeditionID.String() || payload.MaterialsInvested != 10 || payload.SuccessChance != 0.4 {
+	if payload.Version != events.ExpeditionFundingVersion1 || payload.UserID != userID.String() || payload.ExpeditionID != expeditionID.String() || payload.MaterialsInvested != 10 {
 		t.Errorf("payload = %+v", payload)
 	}
 }

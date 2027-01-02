@@ -8,6 +8,8 @@ export const zHealthResponse = z.object({
 });
 
 export const zExpeditionStatus = z.enum([
+    'FUNDING_PENDING',
+    'FUNDING_REJECTED',
     'IN_FLIGHT',
     'RESOLVED',
     'FAILED'
@@ -42,7 +44,7 @@ export const zExpedition = z.object({
     user_id: z.uuid(),
     materials_invested: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
     success_chance: z.number().gte(0).lte(1),
-    resolve_at: z.iso.datetime(),
+    resolve_at: z.iso.datetime().nullable(),
     status: zExpeditionStatus,
     created_at: z.iso.datetime(),
     resolved_at: z.iso.datetime().optional(),
@@ -149,6 +151,6 @@ export const zExpeditionLaunchHeaders = z.object({
 });
 
 /**
- * Expedition launched.
+ * Expedition created in FUNDING_PENDING awaiting authoritative Ship debit.
  */
 export const zExpeditionLaunchResponse = zExpedition;

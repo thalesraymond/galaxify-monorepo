@@ -239,3 +239,59 @@ func TestWorkerTickCommitFailureRollsBack(t *testing.T) {
 	mustTick(t, retry)
 	assertResolutionOutcome(t, pool, expeditionID, userID, StatusResolved, OutcomeSuccess, 175, now)
 }
+
+func TestWorkerTickIgnoresFundingPendingAndRejected(t *testing.T) {
+	const (
+		pendingUserID  = "55555555-5555-5555-5555-555555555555"
+		pendingExpID   = "66666666-6666-6666-6666-666666666666"
+		rejectedUserID = "77777777-7777-7777-7777-777777777777"
+		rejectedExpID  = "88888888-8888-8888-8888-888888888888"
+		inFlightUserID = "99999999-9999-9999-9999-999999999999"
+		inFlightExpID  = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	)
+	resolveAt := time.Date(2026, 9, 5, 11, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 9, 5, 12, 0, 0, 0, time.UTC)
+
+	pool := pgtest.New(t, serviceSchemaDir)
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO expeditions (id, user_id, materials_invested, success_chance, resolve_at, status)
+		 VALUES ($1, $2, 100, 0.5, NULL, 'FUNDING_PENDING')`,
+		pendingExpID, pendingUserID); err != nil {
+		t.Fatalf("seed FUNDING_PENDING: %v", err)
+	}
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO expeditions (id, user_id, materials_invested, success_chance, resolve_at, status)
+		 VALUES ($1, $2, 100, 0.5, NULL, 'FUNDING_REJECTED')`,
+		rejectedExpID, rejectedUserID); err != nil {
+		t.Fatalf("seed FUNDING_REJECTED: %v", err)
+	}
+	seedExpedition(t, pool, inFlightExpID, inFlightUserID, 100, 0.5, resolveAt)
+
+	worker := NewResolutionWorker(NewPgStore(pool), noopDrainer{},
+		WithLogger(newSilentLogger()),
+		WithClock(func() time.Time { return now }),
+		WithRoller(func() float64 { return 0.25 }))
+	mustTick(t, worker)
+
+	assertResolutionOutcome(t, pool, inFlightExpID, inFlightUserID, StatusResolved, OutcomeSuccess, 175, now)
+
+	for _, tc := range []struct {
+		id         string
+		wantStatus string
+	}{
+		{pendingExpID, "FUNDING_PENDING"},
+		{rejectedExpID, "FUNDING_REJECTED"},
+	} {
+		var status string
+		var gotResolveAt *time.Time
+		var gotResolvedAt *time.Time
+		if err := pool.QueryRow(context.Background(),
+			"SELECT status, resolve_at, resolved_at FROM expeditions WHERE id = $1", tc.id).
+			Scan(&status, &gotResolveAt, &gotResolvedAt); err != nil {
+			t.Fatalf("read %s: %v", tc.wantStatus, err)
+		}
+		if status != tc.wantStatus || gotResolveAt != nil || gotResolvedAt != nil {
+			t.Fatalf("expedition %s = (%s, resolve_at=%v, resolved_at=%v), want untouched %s", tc.id, status, gotResolveAt, gotResolvedAt, tc.wantStatus)
+		}
+	}
+}

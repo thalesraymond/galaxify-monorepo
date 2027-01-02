@@ -47,7 +47,11 @@ export async function getCurrentExpedition(
 type CurrentExpeditionMode = 'live-overview' | 'summary' | 'identity-only'
 
 function currentPollInterval(data: CurrentExpedition | undefined): number | false {
-  if (data?.kind !== 'current' || data.expedition.status !== 'IN_FLIGHT') {
+  if (
+    data?.kind !== 'current' ||
+    data.expedition.status !== 'IN_FLIGHT' ||
+    data.expedition.resolve_at === null
+  ) {
     return false
   }
   return boundedResolvePollMs(data.expedition.resolve_at)
