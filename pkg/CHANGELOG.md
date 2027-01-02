@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.0](https://github.com/thalesraymond/galaxify-monorepo/compare/pkg-v1.1.0...pkg-v1.2.0) (2027-01-02)
+
+
+### Features
+
+* **events:** add JSON Schema validation and adversarial delivery tests ([#337](https://github.com/thalesraymond/galaxify-monorepo/issues/337)) ([#409](https://github.com/thalesraymond/galaxify-monorepo/issues/409)) ([3b108e1](https://github.com/thalesraymond/galaxify-monorepo/commit/3b108e168d15187f5bca87266de4d7338f886082))
+* **events:** add safe dead-letter inspection and targeted replay CLI ([#336](https://github.com/thalesraymond/galaxify-monorepo/issues/336)) ([#408](https://github.com/thalesraymond/galaxify-monorepo/issues/408)) ([51251db](https://github.com/thalesraymond/galaxify-monorepo/commit/51251db1f3e720fdb7588d42655fd20b997d7216))
+* **ship:** serialize spending and add idempotent expedition funding ([#335](https://github.com/thalesraymond/galaxify-monorepo/issues/335)) ([#398](https://github.com/thalesraymond/galaxify-monorepo/issues/398)) ([455b941](https://github.com/thalesraymond/galaxify-monorepo/commit/455b941c47c9a27679990480afc68fddbf3e5a01))
+* **telemetry,events:** expose event-delivery health metrics and trace walkthrough ([#338](https://github.com/thalesraymond/galaxify-monorepo/issues/338)) ([#411](https://github.com/thalesraymond/galaxify-monorepo/issues/411)) ([8bc3f35](https://github.com/thalesraymond/galaxify-monorepo/commit/8bc3f35306f80a6cfad05f9ad4202dfb91ba1df1))
+
 ## [1.1.0](https://github.com/thalesraymond/galaxify-monorepo/compare/pkg-v1.0.0...pkg-v1.1.0) (2026-12-18)
 
 

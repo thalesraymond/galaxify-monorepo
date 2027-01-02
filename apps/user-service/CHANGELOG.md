@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0](https://github.com/thalesraymond/galaxify-monorepo/compare/user-service-v1.1.0...user-service-v1.2.0) (2027-01-02)
+
+
+### Features
+
+* **telemetry,events:** expose event-delivery health metrics and trace walkthrough ([#338](https://github.com/thalesraymond/galaxify-monorepo/issues/338)) ([#411](https://github.com/thalesraymond/galaxify-monorepo/issues/411)) ([8bc3f35](https://github.com/thalesraymond/galaxify-monorepo/commit/8bc3f35306f80a6cfad05f9ad4202dfb91ba1df1))
+* **user-service:** verify new email ownership before changing account email ([#345](https://github.com/thalesraymond/galaxify-monorepo/issues/345)) ([#410](https://github.com/thalesraymond/galaxify-monorepo/issues/410)) ([e89971c](https://github.com/thalesraymond/galaxify-monorepo/commit/e89971c96909932d44d91e3c7eaaa459160cbefb))
+
 ## [1.1.0](https://github.com/thalesraymond/galaxify-monorepo/compare/user-service-v1.0.0...user-service-v1.1.0) (2026-12-18)
 
 

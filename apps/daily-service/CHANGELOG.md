@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.2.0](https://github.com/thalesraymond/galaxify-monorepo/compare/daily-service-v1.1.0...daily-service-v1.2.0) (2027-01-02)
+
+
+### Features
+
+* **dailies:** expose consistency summaries and accessible history visualizations ([#350](https://github.com/thalesraymond/galaxify-monorepo/issues/350)) ([#413](https://github.com/thalesraymond/galaxify-monorepo/issues/413)) ([4998efb](https://github.com/thalesraymond/galaxify-monorepo/commit/4998efb2bb71f17635e7aeb9158b69e7be88507b))
+* **dailies:** track and display per-Daily streaks without altering economy ([#351](https://github.com/thalesraymond/galaxify-monorepo/issues/351)) ([#412](https://github.com/thalesraymond/galaxify-monorepo/issues/412)) ([3b8885e](https://github.com/thalesraymond/galaxify-monorepo/commit/3b8885e3c38eca23f333be7ac5af9f71639637bd))
+* **daily:** suspend missed-Daily penalties during Safe Orbit ([#341](https://github.com/thalesraymond/galaxify-monorepo/issues/341)) ([#399](https://github.com/thalesraymond/galaxify-monorepo/issues/399)) ([24d0fe0](https://github.com/thalesraymond/galaxify-monorepo/commit/24d0fe03fc727b9d8cfbbfbdeb6f3fd35c5b29e0))
+* **events:** add JSON Schema validation and adversarial delivery tests ([#337](https://github.com/thalesraymond/galaxify-monorepo/issues/337)) ([#409](https://github.com/thalesraymond/galaxify-monorepo/issues/409)) ([3b108e1](https://github.com/thalesraymond/galaxify-monorepo/commit/3b108e168d15187f5bca87266de4d7338f886082))
+* **telemetry,events:** expose event-delivery health metrics and trace walkthrough ([#338](https://github.com/thalesraymond/galaxify-monorepo/issues/338)) ([#411](https://github.com/thalesraymond/galaxify-monorepo/issues/411)) ([8bc3f35](https://github.com/thalesraymond/galaxify-monorepo/commit/8bc3f35306f80a6cfad05f9ad4202dfb91ba1df1))
+
 ## [1.1.0](https://github.com/thalesraymond/galaxify-monorepo/compare/daily-service-v1.0.1...daily-service-v1.1.0) (2026-12-18)
 
 
