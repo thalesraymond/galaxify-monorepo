@@ -722,11 +722,11 @@ describe('/dailies streak badges and graceful degradation', () => {
 
     await renderDailies()
 
-    const activeBadge = await screen.findByLabelText('5-day streak')
-    expect(activeBadge).toHaveTextContent('5d streak')
+    expect(await screen.findByText('5d streak')).toBeInTheDocument()
+    expect(screen.getByText('5-day streak')).toBeInTheDocument()
 
-    const pausedBadge = screen.getByLabelText('3-day streak, paused in Safe Orbit')
-    expect(pausedBadge).toHaveTextContent('3d streak (paused)')
+    expect(screen.getByText('3d streak (paused)')).toBeInTheDocument()
+    expect(screen.getByText('3-day streak, paused in Safe Orbit')).toBeInTheDocument()
 
     // 0-day streak renders no clutter badge.
     expect(screen.queryByText(/0d streak/i)).not.toBeInTheDocument()

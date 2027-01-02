@@ -340,18 +340,11 @@ func (h *DailyHandler) ListDailyHistory(w http.ResponseWriter, r *http.Request, 
 		query.Status = &s
 	}
 	if raw := r.URL.Query().Get("limit"); raw != "" {
-		limit, err := strconv.ParseInt(raw, 10, 32)
-		if err != nil || limit < 1 {
-			sharedhttp.WriteValidationError(w, map[string]string{"limit": "must be a positive integer"})
+		limit, ok := parsePageLimit(w, raw)
+		if !ok {
 			return
 		}
-		if limit > int64(daily.MaxHistoryPageSize) {
-			sharedhttp.WriteValidationError(w, map[string]string{
-				"limit": fmt.Sprintf("must be at most %d", daily.MaxHistoryPageSize),
-			})
-			return
-		}
-		query.Limit = int(limit)
+		query.Limit = limit
 	}
 
 	page, err := h.manager.ListHistory(r.Context(), userUUID, query)
@@ -409,18 +402,11 @@ func (h *DailyHandler) ListDailyStreaks(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	if rawLimit := q.Get("limit"); rawLimit != "" {
-		limit, err := strconv.ParseInt(rawLimit, 10, 32)
-		if err != nil || limit < 1 {
-			sharedhttp.WriteValidationError(w, map[string]string{"limit": "must be a positive integer"})
+		limit, ok := parsePageLimit(w, rawLimit)
+		if !ok {
 			return
 		}
-		if limit > int64(daily.MaxHistoryPageSize) {
-			sharedhttp.WriteValidationError(w, map[string]string{
-				"limit": fmt.Sprintf("must be at most %d", daily.MaxHistoryPageSize),
-			})
-			return
-		}
-		query.Limit = int(limit)
+		query.Limit = limit
 	}
 
 	page, err := h.manager.ListStreaks(r.Context(), userUUID, query)
@@ -801,6 +787,21 @@ func maxLengthError(limit int) string {
 // frontend maps to a typed not-ready state.
 func writePlayerNotReady(w http.ResponseWriter) {
 	sharedhttp.WriteError(w, http.StatusServiceUnavailable, dailyPlayerNotReadyCode, "Daily player state is not ready")
+}
+
+func parsePageLimit(w http.ResponseWriter, raw string) (int, bool) {
+	limit, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || limit < 1 {
+		sharedhttp.WriteValidationError(w, map[string]string{"limit": "must be a positive integer"})
+		return 0, false
+	}
+	if limit > int64(daily.MaxHistoryPageSize) {
+		sharedhttp.WriteValidationError(w, map[string]string{
+			"limit": fmt.Sprintf("must be at most %d", daily.MaxHistoryPageSize),
+		})
+		return 0, false
+	}
+	return int(limit), true
 }
 
 func dailyDifficultyToResponse(item daily.DifficultyMetadata) dailyDifficultyResponse {

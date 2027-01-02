@@ -11,9 +11,11 @@ import {
   MOCK_STATE_STORAGE_KEY,
   MOCK_STATE_VERSION,
   MockBackend,
+  createDailyHistory,
   createEstablishedDailies,
   createMockTestServer,
   createPlayer,
+  fixedUuid,
   mockScenarioNames,
   onUnhandledMockRequest,
   parseMockScenario,
@@ -273,6 +275,13 @@ describe('mock backend and strict MSW handlers', () => {
       const activeOnlyPage = (await readJson(activeOnly)) as { items: unknown[] }
       expect(activeOnlyPage.items).toHaveLength(0)
 
+      // Empty cursor query param treats request as page 1 (matching Go handler).
+      const emptyCursor = await fetch(
+        `${BASE}/api/daily/dailies/streaks?cursor=`,
+        auth(session.access_token),
+      )
+      expect(emptyCursor.status).toBe(200)
+
       // Rejects forged cursor and invalid include_deleted with 422.
       const forged = await fetch(
         `${BASE}/api/daily/dailies/streaks?cursor=not-a-cursor`,
@@ -286,6 +295,137 @@ describe('mock backend and strict MSW handlers', () => {
       )
       expect(badBool.status).toBe(422)
     })
+  })
+
+  it('handles SKIPPED transparency, frozen_by_pause edge cases, and omits deleted best_streak=0 in mock streaks', () => {
+    const store = new InMemoryMockStateStore()
+    const backend = new MockBackend({ scenario: 'established-player', store, responseDelayMs: 0 })
+    const session = backend.login({ email: 'captain@galaxify.test', password: PASSWORD })
+    const state = store.load()
+    if (state === undefined) throw new Error('Expected persisted mock state')
+
+    const dayMs = 24 * 60 * 60 * 1000
+    const deletedZeroId = fixedUuid(9, 77)
+    const deletedBestId = fixedUuid(9, 78)
+
+    state.dailyHistory = [
+      // Active Calibrate: COMPLETED, SKIPPED, COMPLETED -> current=2, best=2, frozen=false
+      createDailyHistory(fixedUuid(9, 1), {
+        daily_id: FIXED_DAILY_IDS.calibrate,
+        status: 'COMPLETED',
+        dueOffsetMs: -3 * dayMs,
+      }),
+      createDailyHistory(fixedUuid(9, 2), {
+        daily_id: FIXED_DAILY_IDS.calibrate,
+        status: 'SKIPPED',
+        completed_at: null,
+        missed_at: null,
+        dueOffsetMs: -2 * dayMs,
+      }),
+      createDailyHistory(fixedUuid(9, 3), {
+        daily_id: FIXED_DAILY_IDS.calibrate,
+        status: 'COMPLETED',
+        dueOffsetMs: -1 * dayMs,
+      }),
+      // Active Hydrate: COMPLETED, SKIPPED -> current=1, best=1, frozen=true
+      createDailyHistory(fixedUuid(9, 4), {
+        daily_id: FIXED_DAILY_IDS.hydrate,
+        title: 'Hydrate the coolant loop',
+        status: 'COMPLETED',
+        dueOffsetMs: -2 * dayMs,
+      }),
+      createDailyHistory(fixedUuid(9, 5), {
+        daily_id: FIXED_DAILY_IDS.hydrate,
+        title: 'Hydrate the coolant loop',
+        status: 'SKIPPED',
+        completed_at: null,
+        missed_at: null,
+        dueOffsetMs: -1 * dayMs,
+      }),
+      // Active Stretch: COMPLETED, MISSED, SKIPPED -> current=0, best=1, frozen=false
+      createDailyHistory(fixedUuid(9, 6), {
+        daily_id: FIXED_DAILY_IDS.stretch,
+        title: 'Stretch the solar sails',
+        status: 'COMPLETED',
+        dueOffsetMs: -3 * dayMs,
+      }),
+      createDailyHistory(fixedUuid(9, 7), {
+        daily_id: FIXED_DAILY_IDS.stretch,
+        title: 'Stretch the solar sails',
+        status: 'MISSED',
+        completed_at: null,
+        missed_at: new Date(FIXED_MOCK_EPOCH_MS - 2 * dayMs).toISOString(),
+        dueOffsetMs: -2 * dayMs,
+      }),
+      createDailyHistory(fixedUuid(9, 8), {
+        daily_id: FIXED_DAILY_IDS.stretch,
+        title: 'Stretch the solar sails',
+        status: 'SKIPPED',
+        completed_at: null,
+        missed_at: null,
+        dueOffsetMs: -1 * dayMs,
+      }),
+      // Deleted with best_streak == 0 (SKIPPED-only) -> omitted
+      createDailyHistory(fixedUuid(9, 9), {
+        daily_id: deletedZeroId,
+        title: 'Never completed',
+        status: 'SKIPPED',
+        completed_at: null,
+        missed_at: null,
+        dueOffsetMs: -1 * dayMs,
+      }),
+      // Deleted with best_streak == 1 -> kept with current=0, frozen=false
+      createDailyHistory(fixedUuid(9, 10), {
+        daily_id: deletedBestId,
+        title: 'Archived habit',
+        status: 'COMPLETED',
+        dueOffsetMs: -2 * dayMs,
+      }),
+      createDailyHistory(fixedUuid(9, 11), {
+        daily_id: deletedBestId,
+        title: 'Archived habit',
+        status: 'SKIPPED',
+        completed_at: null,
+        missed_at: null,
+        dueOffsetMs: -1 * dayMs,
+      }),
+    ]
+    state.revision += 1
+    store.save(state)
+
+    const body = backend.listDailyStreaks(session.access_token, { include_deleted: true })
+    expect(body.items).toHaveLength(4)
+    expect(body.items.map((item) => item.daily_id)).not.toContain(deletedZeroId)
+    expect(body.items).toEqual([
+      expect.objectContaining({
+        daily_id: FIXED_DAILY_IDS.calibrate,
+        is_deleted: false,
+        current_streak: 2,
+        best_streak: 2,
+        frozen_by_pause: false,
+      }),
+      expect.objectContaining({
+        daily_id: FIXED_DAILY_IDS.hydrate,
+        is_deleted: false,
+        current_streak: 1,
+        best_streak: 1,
+        frozen_by_pause: true,
+      }),
+      expect.objectContaining({
+        daily_id: FIXED_DAILY_IDS.stretch,
+        is_deleted: false,
+        current_streak: 0,
+        best_streak: 1,
+        frozen_by_pause: false,
+      }),
+      expect.objectContaining({
+        daily_id: deletedBestId,
+        is_deleted: true,
+        current_streak: 0,
+        best_streak: 1,
+        frozen_by_pause: false,
+      }),
+    ])
   })
 
   it('echoes a caller request ID and fails unhandled /api/** requests loudly', async () => {

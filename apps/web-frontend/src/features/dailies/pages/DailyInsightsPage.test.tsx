@@ -223,10 +223,75 @@ describe('/dailies/insights streaks', () => {
     await user.click(screen.getByRole('button', { name: 'Load more' }))
     expect(await screen.findByText('Could not load more streaks.')).toBeVisible()
     expect(screen.getByRole('heading', { name: 'First streak item' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Retry loading more streaks' }))
     expect(await screen.findByRole('heading', { name: 'Second streak item' })).toBeVisible()
     expect(screen.queryByText('Could not load more streaks.')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument()
+  })
+
+  it('retains loaded streaks with stale notice on refetch failure and recovers via Retry', async () => {
+    const user = userEvent.setup()
+    let failInsightsRefetch = false
+    let insightsCalls = 0
+    server.server.use(
+      http.get('/api/daily/dailies/streaks', ({ request }) => {
+        const includeDeleted = new URL(request.url).searchParams.get('include_deleted')
+        if (includeDeleted === 'false') {
+          return HttpResponse.json({ items: [], next_cursor: null })
+        }
+        insightsCalls += 1
+        if (failInsightsRefetch) {
+          return HttpResponse.json(
+            { error: { code: 'INTERNAL_ERROR', message: 'Refresh exploded.' } },
+            { status: 500 },
+          )
+        }
+        return HttpResponse.json({
+          items: [
+            createDailyStreak(FIXED_DAILY_IDS.calibrate, {
+              title: insightsCalls === 1 ? 'Calibrate sensors' : 'Calibrate sensors refreshed',
+              current_streak: insightsCalls === 1 ? 2 : 3,
+              best_streak: 3,
+            }),
+          ],
+          next_cursor: null,
+        })
+      }),
+    )
+
+    await renderInsights()
+    expect(await screen.findByRole('heading', { name: 'Calibrate sensors' })).toBeVisible()
+
+    // Navigate to Current, complete a Daily (invalidating streaks), then return while refetch fails.
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Dailies navigation' })).getByRole('link', {
+        name: 'Current',
+      }),
+    )
+    expect(await screen.findByRole('heading', { level: 1, name: 'Dailies' })).toBeVisible()
+    failInsightsRefetch = true
+    await user.click(await screen.findByRole('button', { name: 'Complete Calibrate sensors' }))
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Dailies navigation' })).getByRole('link', {
+        name: 'Insights',
+      }),
+    )
+
+    expect(
+      await screen.findByText('Showing the last confirmed streaks — refresh failed.'),
+    ).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Calibrate sensors' })).toBeVisible()
+    expect(screen.queryByText('Could not load more streaks.')).not.toBeInTheDocument()
+
+    failInsightsRefetch = false
+    await user.click(screen.getByRole('button', { name: 'Retry streaks refresh' }))
+    expect(
+      await screen.findByRole('heading', { name: 'Calibrate sensors refreshed' }),
+    ).toBeVisible()
+    expect(
+      screen.queryByText('Showing the last confirmed streaks — refresh failed.'),
+    ).not.toBeInTheDocument()
   })
 })

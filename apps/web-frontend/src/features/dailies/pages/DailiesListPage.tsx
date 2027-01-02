@@ -41,6 +41,8 @@ const FILTER_OPTIONS: readonly { value: StatusFilter; label: string }[] = [
   { value: 'COMPLETED', label: 'Completed' },
 ]
 
+const ACTIVE_STREAKS_FILTERS = { include_deleted: false, limit: 100 } as const
+
 function parseDateParam(value: string | null): string | undefined {
   return value !== null && isValidDateInput(value) ? value : undefined
 }
@@ -85,10 +87,9 @@ export function DailiesListPage() {
 
   // Active streaks are joined by daily_id onto DailyRow without coupling or
   // blocking Daily listing/completion; errors and 503 degrade by omitting badges.
-  const activeStreaksFilters = useMemo(() => ({ include_deleted: false, limit: 100 }), [])
   const streaksQuery = useQuery({
-    queryKey: dailyStreaksQueryKey(activeStreaksFilters),
-    queryFn: ({ signal }) => listDailyStreaks(transport, activeStreaksFilters, signal),
+    queryKey: dailyStreaksQueryKey(ACTIVE_STREAKS_FILTERS),
+    queryFn: ({ signal }) => listDailyStreaks(transport, ACTIVE_STREAKS_FILTERS, signal),
     retry: false,
   })
   const streakByDailyId = useMemo(() => {

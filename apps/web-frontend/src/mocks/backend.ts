@@ -474,7 +474,8 @@ export class MockBackend {
     }
     const includeDeleted = query.include_deleted ?? true
     const limit = query.limit ?? 20
-    const offset = query.cursor === undefined ? 0 : decodeStreakCursor(query.cursor)
+    const offset =
+      query.cursor === undefined || query.cursor === '' ? 0 : decodeStreakCursor(query.cursor)
 
     const computed = computeStreaksFromHistory(
       this.state.dailyHistory,

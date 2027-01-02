@@ -77,19 +77,21 @@ export function DailyRow({
           </span>
           {streak !== undefined && streak.current_streak > 0 ? (
             <span
-              aria-label={
-                streak.frozen_by_pause
-                  ? `${streak.current_streak}-day streak, paused in Safe Orbit`
-                  : `${streak.current_streak}-day streak`
-              }
               className={classNames(
                 styles.streakBadge,
                 streak.frozen_by_pause ? styles.streakPaused : undefined,
               )}
             >
-              {streak.frozen_by_pause
-                ? `${streak.current_streak}d streak (paused)`
-                : `${streak.current_streak}d streak`}
+              <span aria-hidden="true">
+                {streak.frozen_by_pause
+                  ? `${streak.current_streak}d streak (paused)`
+                  : `${streak.current_streak}d streak`}
+              </span>
+              <span className={styles.srOnly}>
+                {streak.frozen_by_pause
+                  ? `${streak.current_streak}-day streak, paused in Safe Orbit`
+                  : `${streak.current_streak}-day streak`}
+              </span>
             </span>
           ) : null}
         </div>

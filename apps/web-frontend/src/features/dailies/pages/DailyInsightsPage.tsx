@@ -82,7 +82,8 @@ export function DailyInsightsPage() {
   }, [streaksQuery.data])
 
   const pagesLoaded = (streaksQuery.data?.pages.length ?? 0) > 0
-  const continuationFailed = streaksQuery.isError && pagesLoaded
+  const refetchFailed = streaksQuery.isRefetchError && pagesLoaded
+  const continuationFailed = streaksQuery.isFetchNextPageError && pagesLoaded
   const totalLoaded = activeStreaks.length + deletedStreaks.length
 
   let body: ReactNode
@@ -135,6 +136,21 @@ export function DailyInsightsPage() {
   } else {
     body = (
       <div className={styles.sections}>
+        {refetchFailed ? (
+          <div className={styles.staleNote}>
+            <StatusBadge status="error" />
+            <span>Showing the last confirmed streaks — refresh failed.</span>
+            <Button
+              aria-label="Retry streaks refresh"
+              variant="secondary"
+              onClick={() => {
+                void streaksQuery.refetch()
+              }}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : null}
         {activeStreaks.length > 0 ? (
           <section aria-labelledby="active-streaks-heading" className={styles.group}>
             <h3 className={styles.groupHeading} id="active-streaks-heading">
@@ -171,28 +187,27 @@ export function DailyInsightsPage() {
 
         <div className={styles.footer}>
           {continuationFailed ? (
-            <p className={styles.footerError} role="alert">
-              Could not load more streaks.
-            </p>
-          ) : null}
-          {streaksQuery.hasNextPage ? (
+            <>
+              <p className={styles.footerError} role="alert">
+                Could not load more streaks.
+              </p>
+              <Button
+                aria-label="Retry loading more streaks"
+                variant="secondary"
+                onClick={() => {
+                  void streaksQuery.fetchNextPage().catch(() => undefined)
+                }}
+              >
+                Retry
+              </Button>
+            </>
+          ) : streaksQuery.hasNextPage ? (
             <LoadMore
               loading={streaksQuery.isFetchingNextPage}
               onLoadMore={() => {
                 void streaksQuery.fetchNextPage().catch(() => undefined)
               }}
             />
-          ) : null}
-          {continuationFailed ? (
-            <Button
-              aria-label="Retry loading more streaks"
-              variant="secondary"
-              onClick={() => {
-                void streaksQuery.fetchNextPage().catch(() => undefined)
-              }}
-            >
-              Retry
-            </Button>
           ) : null}
         </div>
       </div>

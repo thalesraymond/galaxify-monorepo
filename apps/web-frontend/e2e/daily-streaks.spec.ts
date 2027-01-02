@@ -29,7 +29,8 @@ for (const viewport of viewports) {
 
     await page.goto('/dailies')
     await expect(page.getByRole('heading', { level: 1, name: 'Dailies' })).toBeVisible()
-    await expect(page.getByLabel('1-day streak')).toBeVisible()
+    await expect(page.getByText('1d streak')).toBeVisible()
+    await expect(page.getByText('1-day streak')).toBeAttached()
     await expectAccessibleReflow(page)
 
     await page
