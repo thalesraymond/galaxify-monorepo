@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.0](https://github.com/thalesraymond/galaxify-monorepo/compare/expedition-service-v1.1.0...expedition-service-v1.2.0) (2027-01-02)
+
+
+### Features
+
+* **events:** add JSON Schema validation and adversarial delivery tests ([#337](https://github.com/thalesraymond/galaxify-monorepo/issues/337)) ([#409](https://github.com/thalesraymond/galaxify-monorepo/issues/409)) ([3b108e1](https://github.com/thalesraymond/galaxify-monorepo/commit/3b108e168d15187f5bca87266de4d7338f886082))
+* **expedition:** implement Fleet membership and contribution accounting ([#346](https://github.com/thalesraymond/galaxify-monorepo/issues/346)) ([#400](https://github.com/thalesraymond/galaxify-monorepo/issues/400)) ([c62da2d](https://github.com/thalesraymond/galaxify-monorepo/commit/c62da2d627452285774a2b0694a145d8601c40cf))
+* **expedition:** start Expeditions only after funding is confirmed ([#348](https://github.com/thalesraymond/galaxify-monorepo/issues/348)) ([#407](https://github.com/thalesraymond/galaxify-monorepo/issues/407)) ([4f1994a](https://github.com/thalesraymond/galaxify-monorepo/commit/4f1994a9f8f23e568130b59b1475742aebeffc54))
+* **telemetry,events:** expose event-delivery health metrics and trace walkthrough ([#338](https://github.com/thalesraymond/galaxify-monorepo/issues/338)) ([#411](https://github.com/thalesraymond/galaxify-monorepo/issues/411)) ([8bc3f35](https://github.com/thalesraymond/galaxify-monorepo/commit/8bc3f35306f80a6cfad05f9ad4202dfb91ba1df1))
+
 ## [1.1.0](https://github.com/thalesraymond/galaxify-monorepo/compare/expedition-service-v1.0.0...expedition-service-v1.1.0) (2026-12-18)
 
 

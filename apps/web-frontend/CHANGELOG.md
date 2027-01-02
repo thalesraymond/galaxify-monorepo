@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.0](https://github.com/thalesraymond/galaxify-monorepo/compare/web-frontend-v1.3.0...web-frontend-v1.4.0) (2027-01-02)
+
+
+### Features
+
+* **dailies:** expose consistency summaries and accessible history visualizations ([#350](https://github.com/thalesraymond/galaxify-monorepo/issues/350)) ([#413](https://github.com/thalesraymond/galaxify-monorepo/issues/413)) ([4998efb](https://github.com/thalesraymond/galaxify-monorepo/commit/4998efb2bb71f17635e7aeb9158b69e7be88507b))
+* **dailies:** track and display per-Daily streaks without altering economy ([#351](https://github.com/thalesraymond/galaxify-monorepo/issues/351)) ([#412](https://github.com/thalesraymond/galaxify-monorepo/issues/412)) ([3b8885e](https://github.com/thalesraymond/galaxify-monorepo/commit/3b8885e3c38eca23f333be7ac5af9f71639637bd))
+* **daily:** suspend missed-Daily penalties during Safe Orbit ([#341](https://github.com/thalesraymond/galaxify-monorepo/issues/341)) ([#399](https://github.com/thalesraymond/galaxify-monorepo/issues/399)) ([24d0fe0](https://github.com/thalesraymond/galaxify-monorepo/commit/24d0fe03fc727b9d8cfbbfbdeb6f3fd35c5b29e0))
+* **expedition:** start Expeditions only after funding is confirmed ([#348](https://github.com/thalesraymond/galaxify-monorepo/issues/348)) ([#407](https://github.com/thalesraymond/galaxify-monorepo/issues/407)) ([4f1994a](https://github.com/thalesraymond/galaxify-monorepo/commit/4f1994a9f8f23e568130b59b1475742aebeffc54))
+* **user-service:** verify new email ownership before changing account email ([#345](https://github.com/thalesraymond/galaxify-monorepo/issues/345)) ([#410](https://github.com/thalesraymond/galaxify-monorepo/issues/410)) ([e89971c](https://github.com/thalesraymond/galaxify-monorepo/commit/e89971c96909932d44d91e3c7eaaa459160cbefb))
+* **web-frontend:** expose pending and rejected Expedition funding states ([#355](https://github.com/thalesraymond/galaxify-monorepo/issues/355)) ([#414](https://github.com/thalesraymond/galaxify-monorepo/issues/414)) ([bc0bf81](https://github.com/thalesraymond/galaxify-monorepo/commit/bc0bf81e650feb674ff381f3fa70a0419c29c4ad))
+
 ## [1.3.0](https://github.com/thalesraymond/galaxify-monorepo/compare/web-frontend-v1.2.0...web-frontend-v1.3.0) (2026-12-18)
 
 
