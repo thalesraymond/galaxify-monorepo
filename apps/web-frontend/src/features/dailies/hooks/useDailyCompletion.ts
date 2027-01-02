@@ -16,6 +16,7 @@ import {
   dailiesQueryKey,
   dailyConsistencyRootKey,
   dailyHistoryRootKey,
+  dailyStreaksRootKey,
   type DailyListFilters,
 } from '../api/dailyApi'
 import {
@@ -179,6 +180,7 @@ export function useDailyCompletion(
         void queryClient.invalidateQueries({ queryKey: dailiesQueryKey(filters) })
         void queryClient.invalidateQueries({ queryKey: dailyHistoryRootKey })
         void queryClient.invalidateQueries({ queryKey: dailyConsistencyRootKey })
+        void queryClient.invalidateQueries({ queryKey: dailyStreaksRootKey })
         const expectedAward = difficulties.get(variables.difficulty)?.reward ?? 0
         registerDailyAwardObservation(
           variables.dailyId,
@@ -211,6 +213,7 @@ export function useDailyCompletion(
       void queryClient.invalidateQueries({ queryKey: dailiesQueryKey(filters) })
       void queryClient.invalidateQueries({ queryKey: dailyHistoryRootKey })
       void queryClient.invalidateQueries({ queryKey: dailyConsistencyRootKey })
+      void queryClient.invalidateQueries({ queryKey: dailyStreaksRootKey })
       registerDailyAwardObservation(
         completed.id,
         completed.awarded_materials,

@@ -9,6 +9,7 @@ import {
   dailyConsistencyRootKey,
   dailyHistoryRootKey,
   dailyQueryKey,
+  dailyStreaksRootKey,
   deleteDaily,
   difficultiesQueryKey,
   listDailies,
@@ -71,6 +72,7 @@ export function useDailyManagement(
       void queryClient.invalidateQueries({ queryKey: listKey })
       void queryClient.invalidateQueries({ queryKey: dailyHistoryRootKey })
       void queryClient.invalidateQueries({ queryKey: dailyConsistencyRootKey })
+      void queryClient.invalidateQueries({ queryKey: dailyStreaksRootKey })
     },
     onError: (error) => {
       setDeleteError(requestFailureMessage(error, 'The Daily could not be deleted.'))

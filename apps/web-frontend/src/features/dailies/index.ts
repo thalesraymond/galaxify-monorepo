@@ -16,12 +16,15 @@ export {
   dailyHistoryQueryKey,
   dailyHistoryRootKey,
   dailyQueryKey,
+  dailyStreaksQueryKey,
+  dailyStreaksRootKey,
   dailiesQueryKey,
   deleteDaily,
   difficultiesQueryKey,
   getDaily,
   getDailyConsistency,
   listDailyHistory,
+  listDailyStreaks,
   listDailies,
   listDifficulties,
   updateDaily,
@@ -31,6 +34,7 @@ export type {
   DailyConsistencyParams,
   DailyHistoryFilters,
   DailyListFilters,
+  DailyStreaksFilters,
   UpdateDailyInput,
 } from './api/dailyApi'
 // Dashboard composition: the panel is the only cross-feature export.

@@ -241,6 +241,45 @@ type HistoryCursor struct {
 	ID         uuid.UUID
 }
 
+// DailyStreak is the informational per-Daily streak summary computed on read
+// from daily_history. Streaks carry no material or hull effects.
+type DailyStreak struct {
+	DailyID        uuid.UUID
+	Title          string
+	IsDeleted      bool
+	CurrentStreak  int
+	BestStreak     int
+	FrozenByPause  bool
+	LastResolvedAt *time.Time
+}
+
+// StreaksQuery bounds one Daily Streaks page. Limit is clamped to
+// [1, MaxHistoryPageSize]; a non-positive Limit selects DefaultHistoryPageSize.
+// IncludeDeleted defaults to true at the HTTP boundary; when false, deleted
+// Dailies are excluded.
+type StreaksQuery struct {
+	IncludeDeleted bool
+	Limit          int
+	Cursor         string
+}
+
+// StreaksPage is one deterministically ordered page of per-Daily streaks.
+// NextCursor is empty exactly when this is the final page.
+type StreaksPage struct {
+	Items      []DailyStreak
+	NextCursor string
+}
+
+// StreakCursor is the unique, tie-breaker-complete position of the last item on
+// a streaks page: the (IsDeleted, CurrentStreak, BestStreak, DailyID) sort key
+// the next page continues strictly after.
+type StreakCursor struct {
+	IsDeleted     bool
+	CurrentStreak int
+	BestStreak    int
+	DailyID       uuid.UUID
+}
+
 // UpdateInput defines optional fields when editing a pending daily task.
 type UpdateInput struct {
 	Title       *string

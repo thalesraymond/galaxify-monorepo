@@ -18,6 +18,7 @@ import {
   zDailyUpdateResponse,
   zDailyCompleteResponse,
   zDailyHistoryResponse,
+  zDailyStreaksResponse,
 } from '@/api/generated/daily/zod.gen'
 import {
   zExpeditionCurrentResponse,
@@ -165,6 +166,22 @@ export function createMockHandlers(backend: MockBackend): RequestHandler[] {
           backend.getDailyConsistency(bearer(request), {
             ...windowOf(request),
             ...tzOf(request),
+          }),
+          200,
+          request,
+          backend,
+        ),
+      ),
+    ),
+    http.get(
+      '/api/daily/dailies/streaks',
+      handle(backend, ({ request }) =>
+        respond(
+          zDailyStreaksResponse,
+          backend.listDailyStreaks(bearer(request), {
+            ...includeDeletedOf(request),
+            ...cursorOf(request),
+            ...limitOf(request),
           }),
           200,
           request,
@@ -517,6 +534,22 @@ function offsetOf(request: Request): { offset?: number } {
   const value = new URL(request.url).searchParams.get('offset')
   const parsed = value === null ? undefined : Number.parseInt(value, 10)
   return parsed === undefined || Number.isNaN(parsed) ? {} : { offset: parsed }
+}
+
+function includeDeletedOf(request: Request): { include_deleted?: boolean } {
+  const value = new URL(request.url).searchParams.get('include_deleted')
+  if (value === null || value === '') {
+    return {}
+  }
+  if (value === 'true') {
+    return { include_deleted: true }
+  }
+  if (value === 'false') {
+    return { include_deleted: false }
+  }
+  throw new MockApiError(422, 'VALIDATION_FAILED', 'Invalid include_deleted filter.', {
+    include_deleted: 'must be a boolean (true or false)',
+  })
 }
 
 function dailyIdOf(request: Request): { daily_id?: string } {

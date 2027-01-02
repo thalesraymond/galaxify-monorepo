@@ -117,6 +117,27 @@ export const zDailyHistoryPage = z.object({
     next_cursor: z.string().nullable()
 });
 
+/**
+ * Informational per-Daily streak summary computed on read from `daily_history`. Carries no material or hull effects.
+ */
+export const zDailyStreak = z.object({
+    daily_id: z.uuid(),
+    title: z.string(),
+    is_deleted: z.boolean(),
+    current_streak: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    best_streak: z.int().gte(0).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
+    frozen_by_pause: z.boolean(),
+    last_resolved_at: z.iso.datetime().nullable()
+});
+
+/**
+ * One deterministically ordered page of per-Daily streaks.
+ */
+export const zDailyStreaksPage = z.object({
+    items: z.array(zDailyStreak),
+    next_cursor: z.string().nullable()
+});
+
 export const zConsistencyWindow = z.enum(['7d', '30d']);
 
 export const zConsistencyDayPoint = z.object({
@@ -258,6 +279,21 @@ export const zDailyHistoryQuery = z.object({
  * One stable descending page of archived Daily outcomes.
  */
 export const zDailyHistoryResponse = zDailyHistoryPage;
+
+export const zDailyStreaksHeaders = z.object({
+    'X-Request-Id': z.uuid().optional()
+});
+
+export const zDailyStreaksQuery = z.object({
+    include_deleted: z.boolean().optional().default(true),
+    cursor: z.string().optional(),
+    limit: z.int().gte(1).lte(100).optional()
+});
+
+/**
+ * One stable page of per-Daily streak facts.
+ */
+export const zDailyStreaksResponse = zDailyStreaksPage;
 
 export const zDailyConsistencyHeaders = z.object({
     'X-Request-Id': z.uuid().optional()

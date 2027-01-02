@@ -2,6 +2,7 @@ import { ApiTransport } from '@/api/transport'
 import {
   createDaily as fixtureDaily,
   createDailyHistory,
+  createDailyStreak,
   FIXED_DAILY_IDS,
   FIXED_DIFFICULTY_METADATA,
   fixedUuid,
@@ -15,12 +16,15 @@ import {
   dailyConsistencyQueryKey,
   dailyHistoryQueryKey,
   dailyQueryKey,
+  dailyStreaksQueryKey,
+  dailyStreaksRootKey,
   dailiesQueryKey,
   difficultiesQueryKey,
   deleteDaily,
   getDaily,
   getDailyConsistency,
   listDailyHistory,
+  listDailyStreaks,
   listDailies,
   listDifficulties,
   updateDaily,
@@ -258,11 +262,48 @@ describe('dailies API adapter', () => {
     expect(url).toBe('/api/daily/dailies/difficulties')
     expect(difficultiesQueryKey).toEqual(['dailies', 'difficulties'])
   })
+
+  it('lists per-Daily streaks with include_deleted, cursor, and limit filters', async () => {
+    let url = ''
+    const page = { items: [streakItem], next_cursor: 'streak-next' }
+    const transport = new ApiTransport({
+      fetch: (input) => {
+        url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        return Promise.resolve(jsonResponse(page))
+      },
+    })
+
+    await expect(
+      listDailyStreaks(transport, { include_deleted: false, cursor: 'tok', limit: 25 }),
+    ).resolves.toEqual(page)
+    expect(url).toBe('/api/daily/dailies/streaks?include_deleted=false&cursor=tok&limit=25')
+    expect(dailyStreaksRootKey).toEqual(['dailies', 'streaks'])
+    expect(dailyStreaksQueryKey({ include_deleted: false })).toEqual([
+      'dailies',
+      'streaks',
+      { include_deleted: false },
+    ])
+  })
+
+  it('omits undefined streak filters from the query string', async () => {
+    let url = ''
+    const transport = new ApiTransport({
+      fetch: (input) => {
+        url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        return Promise.resolve(jsonResponse({ items: [], next_cursor: null }))
+      },
+    })
+
+    await listDailyStreaks(transport)
+    expect(url).toBe('/api/daily/dailies/streaks')
+  })
 })
 
 const daily = fixtureDaily(FIXED_DAILY_IDS.calibrate)
 
 const historyItem = createDailyHistory(fixedUuid(3, 1))
+
+const streakItem = createDailyStreak(FIXED_DAILY_IDS.calibrate)
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } })

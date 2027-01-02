@@ -42,7 +42,7 @@ fields are out of scope.
 | `/dailies` | Current recurring Dailies and date/status controls. |
 | `/dailies/new` | Dedicated Daily creation page. |
 | `/dailies/:dailyId/edit` | Dedicated Daily editing page. |
-| `/dailies/insights` | Rolling consistency summaries, accessible chart, and tabular breakdown. |
+| `/dailies/insights` | Rolling consistency summaries, accessible chart, tabular breakdown, and informational per-Daily streaks. |
 | `/dailies/history` | Filterable archived Daily outcomes. |
 | `/ship` | Singleton Ship status and repair. |
 | `/expeditions` | Launch eligibility or current Expedition. |
@@ -347,6 +347,12 @@ history stays unchanged.
 Delete confirmation names the Daily and explains that recurrence is removed
 while history remains. Failure preserves the row and restores sensible focus.
 
+When an active Daily has `current_streak > 0`, its row displays a subtle
+informational streak badge (and notes when paused in Safe Orbit) joined from
+`GET /dailies/streaks` by `daily_id`. Streak badges carry no material bonus or
+multiplier copy; if the streak read fails or returns `503`, rows omit streak
+badges without blocking Daily listing or completion.
+
 ### 5.4 Daily History and Insights
 
 **`/dailies/history`** uses stable descending cursor pagination and explicit
@@ -371,6 +377,17 @@ linking each Daily to `/dailies/history?daily_id=...`). Loading uses
 route-shaped skeletons, `DAILY_PLAYER_NOT_READY` renders `Preparing…`, zero
 resolved outcomes (`completed + missed == 0`) render supportive copy without a
 misleading `0%` badge, and errors offer Retry.
+
+### 5.4.1 Daily Insights (Streaks)
+
+`/dailies/insights` displays per-Daily informational streaks from
+`GET /dailies/streaks` using stable cursor pagination and explicit Load more.
+Active Dailies show current streak, best streak, and an accessible "Paused in
+Safe Orbit" indicator when `frozen_by_pause` is true. Deleted Dailies with a
+recorded best streak remain visible in a dedicated archived/deleted section with
+their best streak preserved and no active streak. Loading skeletons, empty
+state, `503 DAILY_PLAYER_NOT_READY` preparing state, and initial/continuation
+Retry recovery follow §3.2. Streaks never alter materials or hull penalties.
 
 ### 5.5 Ship
 

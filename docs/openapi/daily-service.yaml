@@ -242,6 +242,77 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /dailies/streaks:
+    get:
+      operationId: dailyStreaks
+      summary: List per-Daily streaks computed on read from Daily history.
+      description: |
+        Computes per-Daily `current_streak`, `best_streak`, and
+        `frozen_by_pause` on read from `daily_history` without cached counters
+        or material-economy effects. `COMPLETED` increments, `SKIPPED` is
+        transparent (freezes without incrementing or breaking), `MISSED` resets,
+        and `PENDING` is excluded.
+
+        Results are deterministically ordered by
+        `(is_deleted ASC, current_streak DESC, best_streak DESC, daily_id ASC)`
+        with opaque HMAC-signed keyset pagination. Deleted Dailies report
+        `current_streak: 0`, `frozen_by_pause: false`, and `is_deleted: true`,
+        preserving `best_streak > 0` while omitting deleted Dailies with
+        `best_streak == 0`. `frozen_by_pause` is `true` only when
+        `is_deleted == false`, `current_streak > 0`, and the Daily's latest
+        resolved history row is `SKIPPED`.
+      tags: [dailies]
+      x-implementation-status: implemented
+      x-ticket: "#351"
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - name: include_deleted
+          in: query
+          required: false
+          description: >-
+            Whether to include deleted Dailies that have `best_streak > 0`.
+            Defaults to `true`.
+          schema:
+            type: boolean
+            default: true
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque continuation token from a previous page's `next_cursor`.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Page size. Defaults to 20; values above 100 are rejected.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+      responses:
+        "200":
+          description: One stable page of per-Daily streak facts.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DailyStreaksPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/DailyNotReady"
+        default:
+          $ref: "#/components/responses/Error"
+
   /dailies/consistency:
     get:
       operationId: dailyConsistency
@@ -863,6 +934,57 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/DailyHistory"
+        next_cursor:
+          type: [string, "null"]
+          description: Opaque cursor for the next page; null on the final page.
+
+    DailyStreak:
+      type: object
+      description: >-
+        Informational per-Daily streak summary computed on read from
+        `daily_history`. Carries no material or hull effects.
+      required:
+        [daily_id, title, is_deleted, current_streak, best_streak, frozen_by_pause, last_resolved_at]
+      additionalProperties: false
+      properties:
+        daily_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          description: Current Daily title for active Dailies, or latest archived title for deleted Dailies.
+        is_deleted:
+          type: boolean
+        current_streak:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Current active streak length; always 0 for deleted Dailies.
+        best_streak:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Longest streak observed across the Daily's history.
+        frozen_by_pause:
+          type: boolean
+          description: >-
+            True only when the Daily is active, `current_streak > 0`, and its
+            latest resolved `daily_history` row is `SKIPPED`.
+        last_resolved_at:
+          type: [string, "null"]
+          format: date-time
+          description: RFC3339 timestamp of the latest resolved occurrence, or null if none.
+
+    DailyStreaksPage:
+      type: object
+      description: One deterministically ordered page of per-Daily streaks.
+      required: [items, next_cursor]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DailyStreak"
         next_cursor:
           type: [string, "null"]
           description: Opaque cursor for the next page; null on the final page.

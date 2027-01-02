@@ -7,7 +7,10 @@ import type {
   Daily,
   DailyCompletion,
   DailyDifficulty,
+  DailyHistory,
   DailyHistoryPage,
+  DailyStreak,
+  DailyStreaksPage,
   PerDailyConsistency,
 } from '@/api/generated/daily/types.gen'
 import type { zCreateDailyRequest, zUpdateDailyRequest } from '@/api/generated/daily/zod.gen'
@@ -220,6 +223,33 @@ function invalidHistoryCursor(): MockApiError {
   })
 }
 
+function encodeStreakCursor(offset: number): string {
+  return base64UrlEncode({ v: 1, k: 'streak', o: offset })
+}
+
+function decodeStreakCursor(token: string): number {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(base64UrlDecode(token))
+  } catch {
+    throw invalidStreakCursor()
+  }
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw invalidStreakCursor()
+  }
+  const { v, k, o } = parsed as { v?: unknown; k?: unknown; o?: unknown }
+  if (v !== 1 || k !== 'streak' || typeof o !== 'number' || !Number.isInteger(o) || o < 0) {
+    throw invalidStreakCursor()
+  }
+  return o
+}
+
+function invalidStreakCursor(): MockApiError {
+  return new MockApiError(422, 'VALIDATION_FAILED', 'The streaks cursor is invalid or expired.', {
+    cursor: 'is invalid or expired',
+  })
+}
+
 function base64UrlDecode(token: string): string {
   return atob(token.replaceAll('-', '+').replaceAll('_', '/'))
 }
@@ -242,6 +272,12 @@ export type MockHistoryQuery = {
 export type MockConsistencyQuery = {
   readonly window?: string
   readonly tz?: string
+}
+
+export type MockStreaksQuery = {
+  readonly include_deleted?: boolean
+  readonly cursor?: string
+  readonly limit?: number
 }
 
 export type MockExpeditionListQuery = {
@@ -642,6 +678,37 @@ export class MockBackend {
       daily_series: dailySeries,
       per_daily: allPerDaily.slice(0, 50),
       per_daily_truncated: truncated,
+    }
+  }
+
+  public listDailyStreaks(
+    accessToken: string | undefined,
+    query: MockStreaksQuery,
+  ): DailyStreaksPage {
+    this.guardOutage('daily')
+    this.requireSession(accessToken)
+    this.guardDailyProvisioning()
+
+    if (query.limit !== undefined && (query.limit < 1 || query.limit > 100)) {
+      throw new MockApiError(422, 'VALIDATION_FAILED', 'Invalid streaks limit.', {
+        limit: query.limit < 1 ? 'must be a positive integer' : 'must be at most 100',
+      })
+    }
+    const includeDeleted = query.include_deleted ?? true
+    const limit = query.limit ?? 20
+    const offset =
+      query.cursor === undefined || query.cursor === '' ? 0 : decodeStreakCursor(query.cursor)
+
+    const computed = computeStreaksFromHistory(
+      this.state.dailyHistory,
+      this.state.dailies,
+      includeDeleted,
+    )
+    const items = computed.slice(offset, offset + limit)
+    const nextOffset = offset + items.length
+    return {
+      items,
+      next_cursor: nextOffset < computed.length ? encodeStreakCursor(nextOffset) : null,
     }
   }
 
@@ -1296,6 +1363,85 @@ function createAccessToken(userId: string, issuedAt: number, expiresAt: number):
 
 function base64UrlEncode(value: unknown): string {
   return btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+/**
+ * Mirrors daily-service's PostgreSQL gap-and-islands streak computation so
+ * MSW dev and test sessions stay faithful to the real backend contract.
+ */
+function computeStreaksFromHistory(
+  history: readonly DailyHistory[],
+  activeDailies: readonly Daily[],
+  includeDeleted: boolean,
+): DailyStreak[] {
+  const activeById = new Map(activeDailies.map((daily) => [daily.id, daily]))
+  const byDaily = new Map<string, DailyHistory[]>()
+  for (const row of history) {
+    const list = byDaily.get(row.daily_id)
+    if (list === undefined) {
+      byDaily.set(row.daily_id, [row])
+    } else {
+      list.push(row)
+    }
+  }
+
+  const results: DailyStreak[] = []
+  for (const [dailyId, rows] of byDaily) {
+    rows.sort((left, right) => {
+      const dueDiff = Date.parse(left.due_date) - Date.parse(right.due_date)
+      if (dueDiff !== 0) return dueDiff
+      const archDiff = Date.parse(left.archived_at) - Date.parse(right.archived_at)
+      if (archDiff !== 0) return archDiff
+      return left.id.localeCompare(right.id)
+    })
+
+    let bestStreak = 0
+    let currentIsland = 0
+    for (const row of rows) {
+      if (row.status === 'COMPLETED') {
+        currentIsland += 1
+        if (currentIsland > bestStreak) {
+          bestStreak = currentIsland
+        }
+      } else if (row.status === 'MISSED') {
+        currentIsland = 0
+      }
+      // SKIPPED is transparent.
+    }
+
+    const latest = rows[rows.length - 1]
+    if (latest === undefined) continue
+    const active = activeById.get(dailyId)
+    const isDeleted = active === undefined
+    if (isDeleted && (!includeDeleted || bestStreak === 0)) {
+      continue
+    }
+    const currentStreak = isDeleted ? 0 : currentIsland
+    const frozenByPause = !isDeleted && currentStreak > 0 && latest.status === 'SKIPPED'
+    const lastResolvedAt = latest.completed_at ?? latest.missed_at ?? latest.archived_at
+
+    results.push({
+      daily_id: dailyId,
+      title: active?.title ?? latest.title,
+      is_deleted: isDeleted,
+      current_streak: currentStreak,
+      best_streak: bestStreak,
+      frozen_by_pause: frozenByPause,
+      last_resolved_at: lastResolvedAt,
+    })
+  }
+
+  results.sort((left, right) => {
+    if (left.is_deleted !== right.is_deleted) return left.is_deleted ? 1 : -1
+    if (left.current_streak !== right.current_streak) {
+      return right.current_streak - left.current_streak
+    }
+    if (left.best_streak !== right.best_streak) {
+      return right.best_streak - left.best_streak
+    }
+    return left.daily_id.localeCompare(right.daily_id)
+  })
+  return results
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

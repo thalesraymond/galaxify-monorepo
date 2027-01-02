@@ -40,6 +40,7 @@ type Store interface {
 	ListDifficultyRewards(ctx context.Context) ([]database.DifficultyReward, error)
 	CreateDailyHistory(ctx context.Context, arg database.CreateDailyHistoryParams) error
 	ListDailyHistory(ctx context.Context, arg database.ListDailyHistoryParams) ([]database.DailyHistory, error)
+	ListDailyStreaks(ctx context.Context, arg database.ListDailyStreaksParams) ([]database.ListDailyStreaksRow, error)
 	GetDailyConsistencySeries(ctx context.Context, arg database.GetDailyConsistencySeriesParams) ([]database.GetDailyConsistencySeriesRow, error)
 	GetPerDailyConsistency(ctx context.Context, arg database.GetPerDailyConsistencyParams) ([]database.GetPerDailyConsistencyRow, error)
 	InsertOutbox(ctx context.Context, arg database.InsertOutboxParams) error
@@ -56,6 +57,7 @@ type Manager interface {
 	Get(ctx context.Context, userID, id uuid.UUID) (Daily, error)
 	List(ctx context.Context, userID uuid.UUID, filter ListFilter) ([]Daily, error)
 	ListHistory(ctx context.Context, userID uuid.UUID, query HistoryQuery) (HistoryPage, error)
+	ListStreaks(ctx context.Context, userID uuid.UUID, query StreaksQuery) (StreaksPage, error)
 	Consistency(ctx context.Context, userID uuid.UUID, query ConsistencyQuery) (ConsistencySummary, error)
 	Update(ctx context.Context, userID, id uuid.UUID, input UpdateInput) (Daily, error)
 	Delete(ctx context.Context, userID, id uuid.UUID) error
@@ -65,12 +67,13 @@ type Manager interface {
 
 // DailyManager implements Manager.
 type DailyManager struct {
-	pool         TxStarter
-	storeFactory func(tx pgx.Tx) Store
-	baseStore    Store
-	logger       *slog.Logger
-	cursorCodec  historyCursorCodec
-	now          func() time.Time
+	pool              TxStarter
+	storeFactory      func(tx pgx.Tx) Store
+	baseStore         Store
+	logger            *slog.Logger
+	cursorCodec       historyCursorCodec
+	streakCursorCodec streakCursorCodec
+	now               func() time.Time
 }
 
 // DailyManagerOption configures DailyManager.
@@ -86,11 +89,12 @@ func WithDailyManagerLogger(logger *slog.Logger) DailyManagerOption {
 }
 
 // WithHistoryCursorSigningKey overrides the HMAC key used to sign and verify
-// Daily History continuation tokens. Pass the deployment's HISTORY_CURSOR_SECRET;
-// an empty key keeps the development fallback.
+// Daily History and Daily Streaks continuation tokens. Pass the deployment's
+// HISTORY_CURSOR_SECRET; an empty key keeps the development fallback.
 func WithHistoryCursorSigningKey(key []byte) DailyManagerOption {
 	return func(m *DailyManager) {
 		m.cursorCodec = newHistoryCursorCodec(key)
+		m.streakCursorCodec = newStreakCursorCodec(key)
 	}
 }
 
@@ -115,12 +119,13 @@ func NewDailyManager(
 	opts ...DailyManagerOption,
 ) *DailyManager {
 	m := &DailyManager{
-		pool:         pool,
-		storeFactory: storeFactory,
-		baseStore:    baseStore,
-		logger:       slog.Default(),
-		cursorCodec:  defaultHistoryCursorCodec,
-		now:          time.Now,
+		pool:              pool,
+		storeFactory:      storeFactory,
+		baseStore:         baseStore,
+		logger:            slog.Default(),
+		cursorCodec:       defaultHistoryCursorCodec,
+		streakCursorCodec: defaultStreakCursorCodec,
+		now:               time.Now,
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -277,6 +282,55 @@ func (m *DailyManager) ListHistory(ctx context.Context, userID uuid.UUID, query 
 	}
 	for _, r := range rows {
 		page.Items = append(page.Items, toDomainDailyHistory(r))
+	}
+	return page, nil
+}
+
+// ListStreaks returns one deterministically ordered page of per-Daily streaks
+// computed on read from daily_history. Ordering is
+// (is_deleted ASC, current_streak DESC, best_streak DESC, daily_id ASC).
+//
+// A missing users_cache row returns ErrPlayerNotReady (503).
+func (m *DailyManager) ListStreaks(ctx context.Context, userID uuid.UUID, query StreaksQuery) (StreaksPage, error) {
+	if err := ensurePlayerReady(ctx, m.baseStore, userID); err != nil {
+		return StreaksPage{}, err
+	}
+
+	pageSize := normalizeHistoryPageSize(query.Limit)
+	params := database.ListDailyStreaksParams{
+		UserID:         pgtype.UUID{Bytes: userID, Valid: true},
+		PageSize:       int32(pageSize) + 1,
+		IncludeDeleted: query.IncludeDeleted,
+	}
+	if query.Cursor != "" {
+		cursor, err := m.streakCursorCodec.decode(query.Cursor)
+		if err != nil {
+			return StreaksPage{}, err
+		}
+		params.CursorIsDeleted = pgtype.Bool{Bool: cursor.IsDeleted, Valid: true}
+		params.CursorCurrentStreak = pgtype.Int8{Int64: int64(cursor.CurrentStreak), Valid: true}
+		params.CursorBestStreak = pgtype.Int8{Int64: int64(cursor.BestStreak), Valid: true}
+		params.CursorDailyID = pgtype.UUID{Bytes: cursor.DailyID, Valid: true}
+	}
+
+	rows, err := m.baseStore.ListDailyStreaks(ctx, params)
+	if err != nil {
+		return StreaksPage{}, fmt.Errorf("list daily streaks: %w", err)
+	}
+
+	page := StreaksPage{Items: make([]DailyStreak, 0, pageSize)}
+	if len(rows) > pageSize {
+		rows = rows[:pageSize]
+		last := rows[len(rows)-1]
+		page.NextCursor = m.streakCursorCodec.encode(StreakCursor{
+			IsDeleted:     last.IsDeleted,
+			CurrentStreak: int(last.CurrentStreak),
+			BestStreak:    int(last.BestStreak),
+			DailyID:       last.DailyID.Bytes,
+		})
+	}
+	for _, r := range rows {
+		page.Items = append(page.Items, toDomainDailyStreak(r))
 	}
 	return page, nil
 }
@@ -606,5 +660,26 @@ func toDomainDailyHistory(row database.DailyHistory) DailyHistory {
 		CompletedAt: completedAt,
 		MissedAt:    missedAt,
 		ArchivedAt:  archivedAt,
+	}
+}
+
+func toDomainDailyStreak(row database.ListDailyStreaksRow) DailyStreak {
+	var dailyID uuid.UUID
+	if row.DailyID.Valid {
+		dailyID = row.DailyID.Bytes
+	}
+	var lastResolvedAt *time.Time
+	if row.LastResolvedAt.Valid {
+		t := row.LastResolvedAt.Time
+		lastResolvedAt = &t
+	}
+	return DailyStreak{
+		DailyID:        dailyID,
+		Title:          row.Title,
+		IsDeleted:      row.IsDeleted,
+		CurrentStreak:  int(row.CurrentStreak),
+		BestStreak:     int(row.BestStreak),
+		FrozenByPause:  row.FrozenByPause,
+		LastResolvedAt: lastResolvedAt,
 	}
 }

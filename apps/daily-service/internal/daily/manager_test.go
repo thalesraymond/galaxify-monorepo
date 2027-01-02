@@ -90,6 +90,7 @@ type mockStore struct {
 	listDifficultyRewards func(ctx context.Context) ([]database.DifficultyReward, error)
 	createDailyHistory        func(ctx context.Context, arg database.CreateDailyHistoryParams) error
 	listDailyHistory          func(ctx context.Context, arg database.ListDailyHistoryParams) ([]database.DailyHistory, error)
+	listDailyStreaks          func(ctx context.Context, arg database.ListDailyStreaksParams) ([]database.ListDailyStreaksRow, error)
 	getDailyConsistencySeries func(ctx context.Context, arg database.GetDailyConsistencySeriesParams) ([]database.GetDailyConsistencySeriesRow, error)
 	getPerDailyConsistency    func(ctx context.Context, arg database.GetPerDailyConsistencyParams) ([]database.GetPerDailyConsistencyRow, error)
 	insertOutbox              func(ctx context.Context, arg database.InsertOutboxParams) error
@@ -154,6 +155,13 @@ func (m *mockStore) ListDifficultyRewards(ctx context.Context) ([]database.Diffi
 		return m.listDifficultyRewards(ctx)
 	}
 	return nil, errors.New("unexpected ListDifficultyRewards")
+}
+
+func (m *mockStore) ListDailyStreaks(ctx context.Context, arg database.ListDailyStreaksParams) ([]database.ListDailyStreaksRow, error) {
+	if m.listDailyStreaks != nil {
+		return m.listDailyStreaks(ctx, arg)
+	}
+	return nil, errors.New("unexpected ListDailyStreaks")
 }
 
 func (m *mockStore) UserCacheExists(ctx context.Context, id pgtype.UUID) (bool, error) {
@@ -1547,9 +1555,102 @@ func TestDailyManager_ListRequiresProvisioning(t *testing.T) {
 	if _, err := mgr.ListHistory(context.Background(), uuid.New(), HistoryQuery{}); !errors.Is(err, ErrPlayerNotReady) {
 		t.Fatalf("ListHistory() error = %v, want ErrPlayerNotReady", err)
 	}
+	if _, err := mgr.ListStreaks(context.Background(), uuid.New(), StreaksQuery{IncludeDeleted: true}); !errors.Is(err, ErrPlayerNotReady) {
+		t.Fatalf("ListStreaks() error = %v, want ErrPlayerNotReady", err)
+	}
 	if _, err := mgr.Get(context.Background(), uuid.New(), uuid.New()); !errors.Is(err, ErrPlayerNotReady) {
 		t.Fatalf("Get() error = %v, want ErrPlayerNotReady", err)
 	}
+}
+
+func TestDailyManager_ListStreaks(t *testing.T) {
+	userID := uuid.New()
+	d1 := uuid.New()
+	d2 := uuid.New()
+	resolvedAt := time.Date(2026, 9, 15, 10, 0, 0, 0, time.UTC)
+
+	t.Run("paginates with signed keyset cursor and maps domain fields", func(t *testing.T) {
+		var gotParams database.ListDailyStreaksParams
+		store := &mockStore{
+			userCacheExists: func(context.Context, pgtype.UUID) (bool, error) { return true, nil },
+			listDailyStreaks: func(_ context.Context, arg database.ListDailyStreaksParams) ([]database.ListDailyStreaksRow, error) {
+				gotParams = arg
+				return []database.ListDailyStreaksRow{
+					{
+						DailyID:        pgtype.UUID{Bytes: d1, Valid: true},
+						Title:          "Calibrate sensors",
+						IsDeleted:      false,
+						CurrentStreak:  4,
+						BestStreak:     7,
+						FrozenByPause:  true,
+						LastResolvedAt: pgtype.Timestamptz{Time: resolvedAt, Valid: true},
+					},
+					{
+						DailyID:        pgtype.UUID{Bytes: d2, Valid: true},
+						Title:          "Archived daily",
+						IsDeleted:      true,
+						CurrentStreak:  0,
+						BestStreak:     3,
+						FrozenByPause:  false,
+						LastResolvedAt: pgtype.Timestamptz{Time: resolvedAt, Valid: true},
+					},
+				}, nil
+			},
+		}
+		mgr := NewDailyManager(nil, nil, store, WithHistoryCursorSigningKey([]byte("test-secret")))
+
+		page, err := mgr.ListStreaks(context.Background(), userID, StreaksQuery{
+			IncludeDeleted: true,
+			Limit:          1,
+		})
+		if err != nil {
+			t.Fatalf("ListStreaks() error = %v", err)
+		}
+		if gotParams.PageSize != 2 || !gotParams.IncludeDeleted || gotParams.CursorDailyID.Valid {
+			t.Fatalf("unexpected params: %+v", gotParams)
+		}
+		if len(page.Items) != 1 || page.NextCursor == "" {
+			t.Fatalf("page = %+v, want 1 item and non-empty NextCursor", page)
+		}
+		item := page.Items[0]
+		if item.DailyID != d1 || item.CurrentStreak != 4 || item.BestStreak != 7 || !item.FrozenByPause || item.LastResolvedAt == nil || !item.LastResolvedAt.Equal(resolvedAt) {
+			t.Fatalf("item = %+v, unexpected mapping", item)
+		}
+
+		// Pass NextCursor back and assert decoded keyset params reach the store.
+		store.listDailyStreaks = func(_ context.Context, arg database.ListDailyStreaksParams) ([]database.ListDailyStreaksRow, error) {
+			gotParams = arg
+			return []database.ListDailyStreaksRow{}, nil
+		}
+		page2, err := mgr.ListStreaks(context.Background(), userID, StreaksQuery{
+			IncludeDeleted: false,
+			Limit:          1,
+			Cursor:         page.NextCursor,
+		})
+		if err != nil {
+			t.Fatalf("ListStreaks(page2) error = %v", err)
+		}
+		if page2.NextCursor != "" {
+			t.Fatalf("page2.NextCursor = %q, want empty", page2.NextCursor)
+		}
+		if !gotParams.CursorDailyID.Valid || gotParams.CursorDailyID.Bytes != d1 ||
+			gotParams.CursorIsDeleted.Bool != false ||
+			gotParams.CursorCurrentStreak.Int64 != 4 ||
+			gotParams.CursorBestStreak.Int64 != 7 ||
+			gotParams.IncludeDeleted {
+			t.Fatalf("decoded cursor params = %+v", gotParams)
+		}
+	})
+
+	t.Run("rejects invalid cursor", func(t *testing.T) {
+		store := &mockStore{
+			userCacheExists: func(context.Context, pgtype.UUID) (bool, error) { return true, nil },
+		}
+		mgr := NewDailyManager(nil, nil, store)
+		if _, err := mgr.ListStreaks(context.Background(), userID, StreaksQuery{Cursor: "tampered"}); !errors.Is(err, ErrInvalidStreakCursor) {
+			t.Fatalf("ListStreaks(tampered) error = %v, want ErrInvalidStreakCursor", err)
+		}
+	})
 }
 
 func ptr[T any](value T) *T {

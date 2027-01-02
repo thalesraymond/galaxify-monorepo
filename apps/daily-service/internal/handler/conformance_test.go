@@ -40,6 +40,7 @@ func TestOpenAPIConformance(t *testing.T) {
 		{Method: http.MethodPost, Path: "/dailies"},
 		{Method: http.MethodGet, Path: "/dailies"},
 		{Method: http.MethodGet, Path: "/dailies/history"},
+		{Method: http.MethodGet, Path: "/dailies/streaks"},
 		{Method: http.MethodGet, Path: "/dailies/consistency"},
 		{Method: http.MethodGet, Path: "/dailies/difficulties"},
 		{Method: http.MethodGet, Path: "/dailies/{id}"},
@@ -238,6 +239,73 @@ func TestOpenAPIConformance(t *testing.T) {
 			},
 			wantStatus: http.StatusInternalServerError,
 		},
+		{
+			name: "streaks page", method: http.MethodGet, target: "/dailies/streaks?limit=5&include_deleted=true",
+			configure: func(m *mockDailyManager) {
+				m.listStreaks = func(_ context.Context, _ uuid.UUID, query daily.StreaksQuery) (daily.StreaksPage, error) {
+					if query.Limit != 5 || !query.IncludeDeleted {
+						return daily.StreaksPage{}, errors.New("unexpected query")
+					}
+					return daily.StreaksPage{
+						Items: []daily.DailyStreak{{
+							DailyID:        dailyID,
+							Title:          "Explore Mars",
+							IsDeleted:      false,
+							CurrentStreak:  3,
+							BestStreak:     5,
+							FrozenByPause:  true,
+							LastResolvedAt: &completedAt,
+						}},
+						NextCursor: "next-streak-token",
+					}, nil
+				}
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "streaks final page active only", method: http.MethodGet, target: "/dailies/streaks?include_deleted=false",
+			configure: func(m *mockDailyManager) {
+				m.listStreaks = func(_ context.Context, _ uuid.UUID, query daily.StreaksQuery) (daily.StreaksPage, error) {
+					if query.IncludeDeleted {
+						return daily.StreaksPage{}, errors.New("expected include_deleted=false")
+					}
+					return daily.StreaksPage{Items: []daily.DailyStreak{}}, nil
+				}
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "streaks invalid cursor", method: http.MethodGet, target: "/dailies/streaks?cursor=tampered",
+			configure: func(m *mockDailyManager) {
+				m.listStreaks = func(context.Context, uuid.UUID, daily.StreaksQuery) (daily.StreaksPage, error) {
+					return daily.StreaksPage{}, daily.ErrInvalidStreakCursor
+				}
+			},
+			wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
+		{
+			name: "streaks invalid include_deleted", method: http.MethodGet, target: "/dailies/streaks?include_deleted=nope",
+			wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
+		{
+			name: "streaks player not ready", method: http.MethodGet, target: "/dailies/streaks",
+			configure: func(m *mockDailyManager) {
+				m.listStreaks = func(context.Context, uuid.UUID, daily.StreaksQuery) (daily.StreaksPage, error) {
+					return daily.StreaksPage{}, daily.ErrPlayerNotReady
+				}
+			},
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name: "streaks internal error", method: http.MethodGet, target: "/dailies/streaks",
+			configure: func(m *mockDailyManager) {
+				m.listStreaks = func(context.Context, uuid.UUID, daily.StreaksQuery) (daily.StreaksPage, error) {
+					return daily.StreaksPage{}, errors.New("db down")
+				}
+			},
+			wantStatus: http.StatusInternalServerError,
+		},
+		{name: "streaks missing auth", method: http.MethodGet, target: "/dailies/streaks", noAuth: true, wantStatus: http.StatusUnauthorized},
 		{
 			name: "difficulties", method: http.MethodGet, target: "/dailies/difficulties",
 			configure: func(m *mockDailyManager) {

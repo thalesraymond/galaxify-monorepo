@@ -1,4 +1,9 @@
-import type { Daily, DailyDifficulty, DailyHistory } from '@/api/generated/daily/types.gen'
+import type {
+  Daily,
+  DailyDifficulty,
+  DailyHistory,
+  DailyStreak,
+} from '@/api/generated/daily/types.gen'
 import type { Expedition, ExpeditionQuote } from '@/api/generated/expedition/types.gen'
 import type { Ship } from '@/api/generated/ship/types.gen'
 import type { UserResponse } from '@/api/generated/user/types.gen'
@@ -148,6 +153,23 @@ export function createResolvedDailyHistory(): DailyHistory[] {
       missed_at: isoAt(-2 * DAY + 6 * HOUR),
     }),
   ]
+}
+
+/** A deterministic per-Daily streak fixture for unit and integration tests. */
+export function createDailyStreak(
+  dailyId: string,
+  overrides: Partial<DailyStreak> = {},
+): DailyStreak {
+  return {
+    daily_id: dailyId,
+    title: 'Calibrate sensors',
+    is_deleted: false,
+    current_streak: 3,
+    best_streak: 5,
+    frozen_by_pause: false,
+    last_resolved_at: isoAt(-DAY + 30 * 60 * 1000),
+    ...overrides,
+  }
 }
 
 /** A damaged but repairable Ship. */
