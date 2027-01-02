@@ -100,7 +100,7 @@ func run(logger *slog.Logger) error {
 			return nil, err
 		}
 		return cron.NewOutboxBatch(tx), nil
-	}, publisher, logger)
+	}, publisher, logger, events.WithDrainerServiceName(serviceName))
 	worker := cron.NewMissedDailyWorker(store, outboxDrainer, cron.WithLogger(logger))
 
 	ticker := time.NewTicker(interval)

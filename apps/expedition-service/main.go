@@ -87,6 +87,26 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("ping postgres: %w", err)
 	}
 
+	queries := database.New(pool)
+	outboxMetricsReg, err := events.RegisterOutboxMetrics(serviceName, func(ctx context.Context) (events.OutboxBacklogSnapshot, error) {
+		row, err := queries.CountAndOldestPendingOutbox(ctx)
+		if err != nil {
+			return events.OutboxBacklogSnapshot{}, err
+		}
+		return events.OutboxBacklogSnapshot{
+			PendingCount:            row.PendingCount,
+			OldestPendingAgeSeconds: row.OldestPendingAgeSeconds,
+		}, nil
+	}, logger)
+	if err != nil {
+		return fmt.Errorf("register outbox metrics: %w", err)
+	}
+	defer func() {
+		if err := outboxMetricsReg.Unregister(); err != nil {
+			logger.Warn("unregister outbox metrics", "error", err)
+		}
+	}()
+
 	conn, err := rabbitmq.Connect(amqpURL)
 	if err != nil {
 		return err
@@ -182,7 +202,7 @@ func run(logger *slog.Logger) error {
 
 	mux := http.NewServeMux()
 	handler.NewHealthHandler(serviceName).RegisterHealthRoutes(mux)
-	queries := database.New(pool)
+	telemetry.RegisterMetricsRoute(mux)
 	launchStoreFactory := func(tx pgx.Tx) expedition.LaunchStore { return database.New(tx) }
 	expeditionManager := expedition.NewManager(queries, pool, launchStoreFactory)
 	handler.NewExpeditionReadHandler(expeditionManager, authHandshake, logger).RegisterExpeditionReadRoutes(mux)
@@ -192,7 +212,7 @@ func run(logger *slog.Logger) error {
 			return nil, err
 		}
 		return expedition.NewOutboxBatch(tx), nil
-	}, publisher, logger)
+	}, publisher, logger, events.WithDrainerServiceName(serviceName))
 	handler.NewExpeditionLaunchHandler(expeditionManager, authHandshake, logger).RegisterExpeditionLaunchRoutes(mux)
 
 	srv := &http.Server{

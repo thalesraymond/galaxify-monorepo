@@ -88,6 +88,24 @@ func run(logger *slog.Logger) error {
 	}
 
 	db := database.New(pool)
+	outboxMetricsReg, err := events.RegisterOutboxMetrics(serviceName, func(ctx context.Context) (events.OutboxBacklogSnapshot, error) {
+		row, err := db.CountAndOldestPendingOutbox(ctx)
+		if err != nil {
+			return events.OutboxBacklogSnapshot{}, err
+		}
+		return events.OutboxBacklogSnapshot{
+			PendingCount:            row.PendingCount,
+			OldestPendingAgeSeconds: row.OldestPendingAgeSeconds,
+		}, nil
+	}, logger)
+	if err != nil {
+		return fmt.Errorf("register outbox metrics: %w", err)
+	}
+	defer func() {
+		if err := outboxMetricsReg.Unregister(); err != nil {
+			logger.Warn("unregister outbox metrics", "error", err)
+		}
+	}()
 
 	conn, err := rabbitmq.Connect(amqpURL)
 	if err != nil {
@@ -134,6 +152,7 @@ func run(logger *slog.Logger) error {
 
 	mux := http.NewServeMux()
 	handler.NewHealthHandler(serviceName).RegisterHealthRoutes(mux)
+	telemetry.RegisterMetricsRoute(mux)
 
 	jwksCache := auth.NewSimpleJWKSCache(jwksURL)
 	// Warm the JWKS cache at startup so the first authenticated request doesn't
@@ -183,7 +202,7 @@ func run(logger *slog.Logger) error {
 			return nil, err
 		}
 		return daily.NewOutboxBatch(tx), nil
-	}, publisher, logger)
+	}, publisher, logger, events.WithDrainerServiceName(serviceName))
 
 	srv := &http.Server{
 		Addr:    httpAddr,

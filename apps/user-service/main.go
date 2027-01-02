@@ -17,6 +17,7 @@ import (
 
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/account"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/emailchange"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/handler"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/keys"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/mail"
@@ -104,6 +105,26 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("ping postgres: %w", err)
 	}
 
+	db := database.New(pool)
+	outboxMetricsReg, err := events.RegisterOutboxMetrics(serviceName, func(ctx context.Context) (events.OutboxBacklogSnapshot, error) {
+		row, err := db.CountAndOldestPendingOutbox(ctx)
+		if err != nil {
+			return events.OutboxBacklogSnapshot{}, err
+		}
+		return events.OutboxBacklogSnapshot{
+			PendingCount:            row.PendingCount,
+			OldestPendingAgeSeconds: row.OldestPendingAgeSeconds,
+		}, nil
+	}, logger)
+	if err != nil {
+		return fmt.Errorf("register outbox metrics: %w", err)
+	}
+	defer func() {
+		if err := outboxMetricsReg.Unregister(); err != nil {
+			logger.Warn("unregister outbox metrics", "error", err)
+		}
+	}()
+
 	conn, err := rabbitmq.Connect(amqpURL)
 	if err != nil {
 		return err
@@ -126,7 +147,6 @@ func run(logger *slog.Logger) error {
 	logger.Info("Bootstrapping and loading signing keyring")
 
 	mux := http.NewServeMux()
-	db := database.New(pool)
 	if _, err := keys.BootstrapActiveKey(timeoutCtx, db); err != nil {
 		return fmt.Errorf("failed to bootstrap active signing key: %w", err)
 	}
@@ -139,6 +159,7 @@ func run(logger *slog.Logger) error {
 
 	healthHandler := handler.NewUserHealthHandler(serviceName)
 	healthHandler.RegisterHealthRoutes(mux)
+	telemetry.RegisterMetricsRoute(mux)
 
 	tokenIssuer := handler.NewTokenIssuer(keyring, db)
 
@@ -155,8 +176,17 @@ func run(logger *slog.Logger) error {
 		appBaseURL,
 		logger,
 	)
+	emailChangeSvc := emailchange.NewService(
+		pool,
+		func(tx pgx.Tx) emailchange.Store { return database.New(tx) },
+		db,
+		mailSender,
+		appBaseURL,
+		logger,
+	)
 	signupLimiter := ratelimit.NewIPLimiter(10, 10, 10_000)
 	confirmLimiter := ratelimit.NewIPLimiter(10, 10, 10_000)
+	emailChangeConfirmLimiter := ratelimit.NewIPLimiter(10, 10, 10_000)
 
 	accountManager := account.NewManager(db, pool, func(tx pgx.Tx) account.Store { return database.New(tx) })
 
@@ -180,13 +210,16 @@ func run(logger *slog.Logger) error {
 	verificationHandler := handler.NewVerificationHandler(verificationSvc, authHandshake, confirmLimiter, logger)
 	verificationHandler.RegisterRoutes(mux)
 
+	emailChangeHandler := handler.NewEmailChangeHandler(emailChangeSvc, authHandshake, emailChangeConfirmLimiter, logger)
+	emailChangeHandler.RegisterRoutes(mux)
+
 	outboxDrainer := events.NewOutboxDrainer(func(ctx context.Context) (events.OutboxBatch, error) {
 		tx, err := pool.Begin(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return outbox.NewOutboxBatch(tx), nil
-	}, publisher, logger)
+	}, publisher, logger, events.WithDrainerServiceName(serviceName))
 
 	srv := &http.Server{
 		Addr:    httpAddr,

@@ -45,8 +45,28 @@ export const zUserResponse = z.object({
     username: z.string(),
     email_verified: z.boolean(),
     email_verified_at: z.iso.datetime().nullable(),
+    pending_email: z.email().nullable(),
     created_at: z.iso.datetime(),
     updated_at: z.iso.datetime()
+});
+
+export const zRequestEmailChangeRequest = z.object({
+    new_email: z.email(),
+    current_password: z.string().min(1)
+});
+
+export const zEmailChangeSentResponse = z.object({
+    status: z.enum(['sent']),
+    pending_email: z.email()
+});
+
+export const zConfirmEmailChangeRequest = z.object({
+    token: z.string().min(1)
+});
+
+export const zConfirmEmailChangeResponse = z.object({
+    email: z.email(),
+    email_verified: z.boolean()
 });
 
 export const zResendEmailVerificationResponse = z.object({
@@ -166,6 +186,17 @@ export const zUserConfirmEmailVerificationHeaders = z.object({
  */
 export const zUserConfirmEmailVerificationResponse = zConfirmEmailVerificationResponse;
 
+export const zUserConfirmEmailChangeBody = zConfirmEmailChangeRequest;
+
+export const zUserConfirmEmailChangeHeaders = z.object({
+    'X-Request-Id': z.uuid().optional()
+});
+
+/**
+ * Email changed and verified; all refresh sessions revoked.
+ */
+export const zUserConfirmEmailChangeResponse = zConfirmEmailChangeResponse;
+
 /**
  * JWKS document containing the active key and any non-expired verification-only keys.
  */
@@ -210,6 +241,35 @@ export const zUserResendEmailVerificationResponse = z.union([
     zResendEmailVerificationResponse,
     z.void()
 ]);
+
+export const zUserCancelEmailChangeHeaders = z.object({
+    'X-Request-Id': z.uuid().optional()
+});
+
+/**
+ * Any active pending email change was cancelled (idempotent).
+ */
+export const zUserCancelEmailChangeResponse = z.void();
+
+export const zUserRequestEmailChangeBody = zRequestEmailChangeRequest;
+
+export const zUserRequestEmailChangeHeaders = z.object({
+    'X-Request-Id': z.uuid().optional()
+});
+
+/**
+ * Confirmation challenge queued for delivery to the replacement email.
+ */
+export const zUserRequestEmailChangeResponse = zEmailChangeSentResponse;
+
+export const zUserResendEmailChangeHeaders = z.object({
+    'X-Request-Id': z.uuid().optional()
+});
+
+/**
+ * Replacement confirmation challenge queued for delivery.
+ */
+export const zUserResendEmailChangeResponse = zEmailChangeSentResponse;
 
 export const zUserChangePasswordBody = zChangePasswordRequest;
 

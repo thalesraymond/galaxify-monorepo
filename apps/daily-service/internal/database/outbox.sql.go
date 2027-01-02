@@ -11,6 +11,25 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countAndOldestPendingOutbox = `-- name: CountAndOldestPendingOutbox :one
+SELECT COUNT(*)::bigint AS pending_count,
+       COALESCE(EXTRACT(EPOCH FROM (now() - MIN(created_at))), 0)::double precision AS oldest_pending_age_seconds
+FROM outbox
+WHERE status = 'PENDING'
+`
+
+type CountAndOldestPendingOutboxRow struct {
+	PendingCount            int64
+	OldestPendingAgeSeconds float64
+}
+
+func (q *Queries) CountAndOldestPendingOutbox(ctx context.Context) (CountAndOldestPendingOutboxRow, error) {
+	row := q.db.QueryRow(ctx, countAndOldestPendingOutbox)
+	var i CountAndOldestPendingOutboxRow
+	err := row.Scan(&i.PendingCount, &i.OldestPendingAgeSeconds)
+	return i, err
+}
+
 const insertOutbox = `-- name: InsertOutbox :exec
 INSERT INTO outbox (event_id, event_type, payload, request_id, traceparent, tracestate)
 VALUES ($1, $2, $3, $4, $5, $6)

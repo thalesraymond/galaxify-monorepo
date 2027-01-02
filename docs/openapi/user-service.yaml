@@ -229,6 +229,52 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /auth/email-change/confirm:
+    post:
+      operationId: userConfirmEmailChange
+      summary: Confirm ownership of a replacement email address using a single-use token.
+      description: |
+        Atomically updates the account's email address, marks it verified,
+        revokes all refresh-token families and stale email-verification tokens,
+        and notifies the previous email address post-commit. Returns no
+        replacement tokens; existing access JWTs remain valid until their normal
+        expiry (at most 15 minutes).
+      tags: [auth]
+      x-implementation-status: implemented
+      x-ticket: "#345"
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmEmailChangeRequest"
+      responses:
+        "200":
+          description: Email changed and verified; all refresh sessions revoked.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfirmEmailChangeResponse"
+        "400":
+          $ref: "#/components/responses/EmailChangeTokenInvalid"
+        "409":
+          $ref: "#/components/responses/EmailChangeConfirmConflict"
+        "410":
+          $ref: "#/components/responses/EmailChangeTokenExpired"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        default:
+          $ref: "#/components/responses/Error"
+
   /.well-known/jwks.json:
     get:
       operationId: userJwks
@@ -374,6 +420,114 @@ paths:
               $ref: "#/components/headers/XRequestId"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/EmailDeliveryUnavailable"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /users/me/email-change:
+    post:
+      operationId: userRequestEmailChange
+      summary: Initiate a verified email change for the authenticated Player.
+      description: |
+        Requires current_password reauthentication, normalizes new_email,
+        retains the existing email until confirmation, enforces uniqueness,
+        replaces any prior active pending request, and sends a 24-hour
+        single-use confirmation challenge to new_email.
+      tags: [users]
+      x-implementation-status: implemented
+      x-ticket: "#345"
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestEmailChangeRequest"
+      responses:
+        "202":
+          description: Confirmation challenge queued for delivery to the replacement email.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailChangeSentResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/EmailDeliveryUnavailable"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: userCancelEmailChange
+      summary: Cancel any active pending email-change request for the authenticated Player.
+      description: Idempotently revokes active pending email-change requests and returns 204.
+      tags: [users]
+      x-implementation-status: implemented
+      x-ticket: "#345"
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "204":
+          description: Any active pending email change was cancelled (idempotent).
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /users/me/email-change/resend:
+    post:
+      operationId: userResendEmailChange
+      summary: Resend the confirmation email for the authenticated Player's active pending email change.
+      description: |
+        Requires an active non-expired pending email-change request (no password
+        re-entry required). Preserves the prior active challenge if delivery
+        fails with 503.
+      tags: [users]
+      x-implementation-status: implemented
+      x-ticket: "#345"
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "202":
+          description: Replacement confirmation challenge queued for delivery.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailChangeSentResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/EmailChangeResendConflict"
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -541,7 +695,7 @@ components:
 
     UserResponse:
       type: object
-      required: [id, email, username, email_verified, email_verified_at, created_at, updated_at]
+      required: [id, email, username, email_verified, email_verified_at, pending_email, created_at, updated_at]
       additionalProperties: false
       properties:
         id:
@@ -558,6 +712,10 @@ components:
           type: [string, "null"]
           format: date-time
           description: RFC3339 timestamp when verified, or null when unverified.
+        pending_email:
+          type: [string, "null"]
+          format: email
+          description: Normalized target email of an active non-expired email-change request, or null when none is pending.
         created_at:
           type: string
           format: date-time
@@ -566,6 +724,51 @@ components:
           type: string
           format: date-time
           description: RFC3339 timestamp.
+
+    RequestEmailChangeRequest:
+      type: object
+      required: [new_email, current_password]
+      additionalProperties: false
+      properties:
+        new_email:
+          type: string
+          format: email
+          description: Normalized to lower case by the service.
+        current_password:
+          type: string
+          minLength: 1
+
+    EmailChangeSentResponse:
+      type: object
+      required: [status, pending_email]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [sent]
+        pending_email:
+          type: string
+          format: email
+
+    ConfirmEmailChangeRequest:
+      type: object
+      required: [token]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+          minLength: 1
+
+    ConfirmEmailChangeResponse:
+      type: object
+      required: [email, email_verified]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+        email_verified:
+          type: boolean
 
     ResendEmailVerificationResponse:
       type: object
@@ -776,10 +979,57 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
 
+    EmailChangeTokenInvalid:
+      description: >-
+        Email-change token is invalid or revoked. Code
+        USER_EMAIL_CHANGE_TOKEN_INVALID.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    EmailChangeConfirmConflict:
+      description: >-
+        Email-change confirmation conflict. Codes:
+        USER_EMAIL_CHANGE_TOKEN_REUSED, USER_EMAIL_TAKEN.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    EmailChangeTokenExpired:
+      description: >-
+        Email-change token has expired. Code USER_EMAIL_CHANGE_TOKEN_EXPIRED.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    EmailChangeResendConflict:
+      description: >-
+        Email-change resend conflict. Codes: USER_EMAIL_CHANGE_NOT_PENDING,
+        USER_EMAIL_TAKEN.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
     RateLimited:
       description: >-
         Too many requests. Codes: USER_RATE_LIMITED,
-        USER_VERIFICATION_RATE_LIMITED.
+        USER_VERIFICATION_RATE_LIMITED, USER_EMAIL_CHANGE_RATE_LIMITED.
       headers:
         X-Request-Id:
           $ref: "#/components/headers/XRequestId"

@@ -17,6 +17,7 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/httpcontract"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 func newDailyConformance(t *testing.T, manager dailyManager, safeOrbit safeOrbitManager) (*http.ServeMux, http.Handler, *testTokenSigner) {
@@ -26,6 +27,7 @@ func newDailyConformance(t *testing.T, manager dailyManager, safeOrbit safeOrbit
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	mux := http.NewServeMux()
 	NewHealthHandler("daily-service").RegisterHealthRoutes(mux)
+	telemetry.RegisterMetricsRoute(mux)
 	NewDailyHandler(manager, authHandshake, logger).RegisterDailyRoutes(mux)
 	NewSafeOrbitHandler(safeOrbit, authHandshake, logger).RegisterSafeOrbitRoutes(mux)
 	return mux, sharedhttp.RequestIDMiddleware(mux), signer

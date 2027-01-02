@@ -19,12 +19,14 @@ import (
 
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/account"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/emailchange"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/ratelimit"
 	usersession "github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/session"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/verification"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/httpcontract"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 type mockAccountManager struct {
@@ -74,6 +76,7 @@ type userConformanceHarness struct {
 	sessionManager *mockSessionManager
 	refreshToken   *mockRefreshTokenStore
 	verification   *mockVerificationService
+	emailChange    *mockEmailChangeService
 }
 
 func (h *userConformanceHarness) token(t *testing.T, userID string) string {
@@ -147,21 +150,25 @@ func newUserConformance(t *testing.T) *userConformanceHarness {
 		},
 	}
 	verificationSvc := &mockVerificationService{}
+	emailChangeSvc := &mockEmailChangeService{}
 
 	tokenIssuer := NewTokenIssuer(StaticSigningKey(priv, kid), refreshToken)
 	authHandshake := sharedhttp.NewAuthHandshake(auth.NewStaticJWKSCache(kid, pub))
 
 	mux := http.NewServeMux()
 	NewUserHealthHandler("user-service").RegisterHealthRoutes(mux)
+	telemetry.RegisterMetricsRoute(mux)
 	NewRegistrationHandler(accounts, tokenIssuer, logger).RegisterRoutes(mux)
 	NewSessionHandler(sessionManager, tokenIssuer, logger).RegisterRoutes(mux)
 	NewJWKSHandler(StaticJWKS(priv, kid), logger).RegisterRoutes(mux)
 	NewMeHandler(accounts, sessionManager, authHandshake, logger).RegisterMeRoutes(mux)
 	NewVerificationHandler(verificationSvc, authHandshake, ratelimit.NewIPLimiter(10, 10, 100), logger).RegisterRoutes(mux)
+	NewEmailChangeHandler(emailChangeSvc, authHandshake, ratelimit.NewIPLimiter(10, 10, 100), logger).RegisterRoutes(mux)
 
 	return &userConformanceHarness{
 		mux: mux, router: sharedhttp.RequestIDMiddleware(mux), priv: priv, kid: kid,
-		accounts: accounts, sessionManager: sessionManager, refreshToken: refreshToken, verification: verificationSvc,
+		accounts: accounts, sessionManager: sessionManager, refreshToken: refreshToken,
+		verification: verificationSvc, emailChange: emailChangeSvc,
 	}
 }
 
@@ -174,11 +181,15 @@ func TestOpenAPIConformance(t *testing.T) {
 		{Method: http.MethodPost, Path: "/auth/refresh"},
 		{Method: http.MethodPost, Path: "/auth/logout"},
 		{Method: http.MethodPost, Path: "/auth/email-verification/confirm"},
+		{Method: http.MethodPost, Path: "/auth/email-change/confirm"},
 		{Method: http.MethodGet, Path: "/.well-known/jwks.json"},
 		{Method: http.MethodGet, Path: "/users/me"},
 		{Method: http.MethodPatch, Path: "/users/me"},
 		{Method: http.MethodDelete, Path: "/users/me"},
 		{Method: http.MethodPost, Path: "/users/me/email-verification"},
+		{Method: http.MethodPost, Path: "/users/me/email-change"},
+		{Method: http.MethodPost, Path: "/users/me/email-change/resend"},
+		{Method: http.MethodDelete, Path: "/users/me/email-change"},
 		{Method: http.MethodPost, Path: "/users/me/password"},
 	}
 
@@ -296,6 +307,19 @@ func TestOpenAPIConformance(t *testing.T) {
 		{name: "logout", method: http.MethodPost, target: "/auth/logout", body: `{"refresh_token":"valid-token"}`, noAuth: true, wantStatus: http.StatusNoContent},
 		{name: "jwks", method: http.MethodGet, target: "/.well-known/jwks.json", noAuth: true, wantStatus: http.StatusOK},
 		{name: "get me", method: http.MethodGet, target: "/users/me", wantStatus: http.StatusOK},
+		{
+			name: "get me with pending email", method: http.MethodGet, target: "/users/me",
+			configure: func(h *userConformanceHarness) {
+				pending := "pending@example.com"
+				origGet := h.accounts.get
+				h.accounts.get = func(ctx context.Context, id uuid.UUID) (account.Account, error) {
+					acc, err := origGet(ctx, id)
+					acc.PendingEmail = &pending
+					return acc, err
+				}
+			},
+			wantStatus: http.StatusOK,
+		},
 		{name: "get me missing auth", method: http.MethodGet, target: "/users/me", noAuth: true, wantStatus: http.StatusUnauthorized},
 		{name: "get me invalid token", method: http.MethodGet, target: "/users/me", rawAuth: "Bearer not-a-jwt", wantStatus: http.StatusUnauthorized},
 		{
@@ -446,6 +470,146 @@ func TestOpenAPIConformance(t *testing.T) {
 			wantStatus: http.StatusInternalServerError,
 		},
 		{name: "change password missing auth", method: http.MethodPost, target: "/users/me/password", body: `{"current_password":"secret123","new_password":"newsecret123"}`, noAuth: true, wantStatus: http.StatusUnauthorized},
+		{
+			name: "request email change", method: http.MethodPost, target: "/users/me/email-change",
+			body:       `{"new_email":"new@example.com","current_password":"secret123"}`,
+			wantStatus: http.StatusAccepted,
+		},
+		{
+			name: "request email change wrong password", method: http.MethodPost, target: "/users/me/email-change",
+			body: `{"new_email":"new@example.com","current_password":"wrong"}`,
+			configure: func(h *userConformanceHarness) {
+				h.emailChange.requestChange = func(context.Context, pgtype.UUID, string, string) (string, error) {
+					return "", emailchange.ErrInvalidCredentials
+				}
+			},
+			wantStatus:    http.StatusUnauthorized,
+			wantErrorCode: "USER_INVALID_CREDENTIALS",
+		},
+		{
+			name: "request email change email taken", method: http.MethodPost, target: "/users/me/email-change",
+			body: `{"new_email":"taken@example.com","current_password":"secret123"}`,
+			configure: func(h *userConformanceHarness) {
+				h.emailChange.requestChange = func(context.Context, pgtype.UUID, string, string) (string, error) {
+					return "", emailchange.ErrEmailTaken
+				}
+			},
+			wantStatus:    http.StatusConflict,
+			wantErrorCode: "USER_EMAIL_TAKEN",
+		},
+		{
+			name: "request email change rate limited", method: http.MethodPost, target: "/users/me/email-change",
+			body: `{"new_email":"new@example.com","current_password":"secret123"}`,
+			configure: func(h *userConformanceHarness) {
+				h.emailChange.requestChange = func(context.Context, pgtype.UUID, string, string) (string, error) {
+					return "", &emailchange.RateLimitError{RetryAfterSeconds: 45}
+				}
+			},
+			wantStatus:    http.StatusTooManyRequests,
+			wantErrorCode: "USER_EMAIL_CHANGE_RATE_LIMITED",
+		},
+		{
+			name: "request email change delivery unavailable", method: http.MethodPost, target: "/users/me/email-change",
+			body: `{"new_email":"new@example.com","current_password":"secret123"}`,
+			configure: func(h *userConformanceHarness) {
+				h.emailChange.requestChange = func(context.Context, pgtype.UUID, string, string) (string, error) {
+					return "", emailchange.ErrDeliveryUnavailable
+				}
+			},
+			wantStatus:    http.StatusServiceUnavailable,
+			wantErrorCode: "USER_EMAIL_DELIVERY_UNAVAILABLE",
+		},
+		{
+			name: "request email change validation error", method: http.MethodPost, target: "/users/me/email-change",
+			body: `{"new_email":"bad"}`, wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
+		{name: "request email change missing auth", method: http.MethodPost, target: "/users/me/email-change", body: `{"new_email":"new@example.com","current_password":"secret123"}`, noAuth: true, wantStatus: http.StatusUnauthorized},
+		{name: "resend email change", method: http.MethodPost, target: "/users/me/email-change/resend", wantStatus: http.StatusAccepted},
+		{
+			name: "resend email change not pending", method: http.MethodPost, target: "/users/me/email-change/resend",
+			configure: func(h *userConformanceHarness) {
+				h.emailChange.resend = func(context.Context, pgtype.UUID) (string, error) {
+					return "", emailchange.ErrNotPending
+				}
+			},
+			wantStatus:    http.StatusConflict,
+			wantErrorCode: "USER_EMAIL_CHANGE_NOT_PENDING",
+		},
+		{
+			name: "resend email change rate limited", method: http.MethodPost, target: "/users/me/email-change/resend",
+			configure: func(h *userConformanceHarness) {
+				h.emailChange.resend = func(context.Context, pgtype.UUID) (string, error) {
+					return "", &emailchange.RateLimitError{RetryAfterSeconds: 30}
+				}
+			},
+			wantStatus:    http.StatusTooManyRequests,
+			wantErrorCode: "USER_EMAIL_CHANGE_RATE_LIMITED",
+		},
+		{
+			name: "resend email change delivery unavailable", method: http.MethodPost, target: "/users/me/email-change/resend",
+			configure: func(h *userConformanceHarness) {
+				h.emailChange.resend = func(context.Context, pgtype.UUID) (string, error) {
+					return "", emailchange.ErrDeliveryUnavailable
+				}
+			},
+			wantStatus:    http.StatusServiceUnavailable,
+			wantErrorCode: "USER_EMAIL_DELIVERY_UNAVAILABLE",
+		},
+		{name: "resend email change missing auth", method: http.MethodPost, target: "/users/me/email-change/resend", noAuth: true, wantStatus: http.StatusUnauthorized},
+		{name: "cancel email change", method: http.MethodDelete, target: "/users/me/email-change", wantStatus: http.StatusNoContent},
+		{name: "cancel email change missing auth", method: http.MethodDelete, target: "/users/me/email-change", noAuth: true, wantStatus: http.StatusUnauthorized},
+		{
+			name: "confirm email change", method: http.MethodPost, target: "/auth/email-change/confirm",
+			body: `{"token":"valid-token"}`, noAuth: true, wantStatus: http.StatusOK,
+		},
+		{
+			name: "confirm email change invalid", method: http.MethodPost, target: "/auth/email-change/confirm",
+			body: `{"token":"bad-token"}`, noAuth: true,
+			configure: func(h *userConformanceHarness) {
+				h.emailChange.confirm = func(context.Context, string) (emailchange.ConfirmResult, error) {
+					return emailchange.ConfirmResult{}, emailchange.ErrTokenInvalid
+				}
+			},
+			wantStatus:    http.StatusBadRequest,
+			wantErrorCode: "USER_EMAIL_CHANGE_TOKEN_INVALID",
+		},
+		{
+			name: "confirm email change reused", method: http.MethodPost, target: "/auth/email-change/confirm",
+			body: `{"token":"reused-token"}`, noAuth: true,
+			configure: func(h *userConformanceHarness) {
+				h.emailChange.confirm = func(context.Context, string) (emailchange.ConfirmResult, error) {
+					return emailchange.ConfirmResult{}, emailchange.ErrTokenReused
+				}
+			},
+			wantStatus:    http.StatusConflict,
+			wantErrorCode: "USER_EMAIL_CHANGE_TOKEN_REUSED",
+		},
+		{
+			name: "confirm email change email taken", method: http.MethodPost, target: "/auth/email-change/confirm",
+			body: `{"token":"taken-token"}`, noAuth: true,
+			configure: func(h *userConformanceHarness) {
+				h.emailChange.confirm = func(context.Context, string) (emailchange.ConfirmResult, error) {
+					return emailchange.ConfirmResult{}, emailchange.ErrEmailTaken
+				}
+			},
+			wantStatus:    http.StatusConflict,
+			wantErrorCode: "USER_EMAIL_TAKEN",
+		},
+		{
+			name: "confirm email change expired", method: http.MethodPost, target: "/auth/email-change/confirm",
+			body: `{"token":"expired-token"}`, noAuth: true,
+			configure: func(h *userConformanceHarness) {
+				h.emailChange.confirm = func(context.Context, string) (emailchange.ConfirmResult, error) {
+					return emailchange.ConfirmResult{}, emailchange.ErrTokenExpired
+				}
+			},
+			wantStatus:    http.StatusGone,
+			wantErrorCode: "USER_EMAIL_CHANGE_TOKEN_EXPIRED",
+		},
+		{
+			name: "confirm email change validation error", method: http.MethodPost, target: "/auth/email-change/confirm",
+			body: `{}`, noAuth: true, wantStatus: http.StatusUnprocessableEntity, responseOnly: true,
+		},
 	}
 
 	for _, tc := range tests {

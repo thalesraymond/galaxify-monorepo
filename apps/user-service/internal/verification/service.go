@@ -63,6 +63,7 @@ type Store interface {
 	GetUserByIDForUpdate(ctx context.Context, id pgtype.UUID) (database.User, error)
 	MarkUserEmailVerified(ctx context.Context, arg database.MarkUserEmailVerifiedParams) (int64, error)
 	InsertEmailVerificationToken(ctx context.Context, arg database.InsertEmailVerificationTokenParams) (database.EmailVerificationToken, error)
+	GetEmailVerificationTokenByHash(ctx context.Context, tokenHash string) (database.EmailVerificationToken, error)
 	GetEmailVerificationTokenByHashForUpdate(ctx context.Context, tokenHash string) (database.EmailVerificationToken, error)
 	ConsumeEmailVerificationToken(ctx context.Context, id int64) error
 	RevokeActiveEmailVerificationTokensForUser(ctx context.Context, userID pgtype.UUID) error
@@ -224,6 +225,25 @@ func (s *Service) Confirm(ctx context.Context, rawToken string) error {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	store := s.storeFactory(tx)
+
+	// Discover user_id without locking email_verification_tokens first so every
+	// transaction acquires locks in canonical order: users -> email_verification_tokens
+	// (preventing AB-BA deadlocks with emailchange.Service.Confirm).
+	initialRow, err := store.GetEmailVerificationTokenByHash(ctx, tokenHash)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTokenInvalid
+		}
+		return fmt.Errorf("lookup verification token: %w", err)
+	}
+
+	if _, err := store.GetUserByIDForUpdate(ctx, initialRow.UserID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTokenInvalid
+		}
+		return fmt.Errorf("lock user for verification confirm: %w", err)
+	}
+
 	row, err := store.GetEmailVerificationTokenByHashForUpdate(ctx, tokenHash)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -291,28 +311,38 @@ func (s *Service) cleanupUnsentToken(ctx context.Context, tokenID int64, userID 
 	)
 }
 
-func checkRateLimit(now time.Time, recentDesc []pgtype.Timestamptz) *RateLimitError {
+// CheckRateLimit evaluates a per-user cooldown and rolling-window cap against
+// timestamps sorted newest-first. When limited is true, retryAfterSeconds is
+// always >= 1.
+func CheckRateLimit(now time.Time, recentDesc []pgtype.Timestamptz, cooldown, window time.Duration, hourlyCap int) (retryAfterSeconds int, limited bool) {
 	if len(recentDesc) > 0 && recentDesc[0].Valid {
 		elapsed := now.Sub(recentDesc[0].Time)
-		if elapsed < ResendCooldown {
-			secs := int(math.Ceil((ResendCooldown - elapsed).Seconds()))
+		if elapsed < cooldown {
+			secs := int(math.Ceil((cooldown - elapsed).Seconds()))
 			if secs < 1 {
 				secs = 1
 			}
-			return &RateLimitError{RetryAfterSeconds: secs}
+			return secs, true
 		}
 	}
-	if len(recentDesc) >= ResendHourlyCap {
-		oldest := recentDesc[ResendHourlyCap-1]
+	if len(recentDesc) >= hourlyCap {
+		oldest := recentDesc[hourlyCap-1]
 		if oldest.Valid {
-			wait := ResendWindow - now.Sub(oldest.Time)
+			wait := window - now.Sub(oldest.Time)
 			secs := int(math.Ceil(wait.Seconds()))
 			if secs < 1 {
 				secs = 1
 			}
-			return &RateLimitError{RetryAfterSeconds: secs}
+			return secs, true
 		}
-		return &RateLimitError{RetryAfterSeconds: int(ResendWindow.Seconds())}
+		return int(window.Seconds()), true
+	}
+	return 0, false
+}
+
+func checkRateLimit(now time.Time, recentDesc []pgtype.Timestamptz) *RateLimitError {
+	if secs, limited := CheckRateLimit(now, recentDesc, ResendCooldown, ResendWindow, ResendHourlyCap); limited {
+		return &RateLimitError{RetryAfterSeconds: secs}
 	}
 	return nil
 }

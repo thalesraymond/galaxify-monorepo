@@ -13,6 +13,7 @@ type userResponse struct {
 	Username        string  `json:"username"`
 	EmailVerified   bool    `json:"email_verified"`
 	EmailVerifiedAt *string `json:"email_verified_at"`
+	PendingEmail    *string `json:"pending_email"`
 	CreatedAt       string  `json:"created_at"`
 	UpdatedAt       string  `json:"updated_at"`
 }
@@ -29,12 +30,13 @@ func accountToResponse(acc account.Account) userResponse {
 		Username:        acc.Username,
 		EmailVerified:   acc.EmailVerified,
 		EmailVerifiedAt: verifiedAt,
+		PendingEmail:    acc.PendingEmail,
 		CreatedAt:       formatTimestamp(acc.CreatedAt),
 		UpdatedAt:       formatTimestamp(acc.UpdatedAt),
 	}
 }
 
-func userToResponse(user database.User) userResponse {
+func userToResponse(user database.User, pendingEmail *string) userResponse {
 	var verifiedAt *string
 	if user.EmailVerifiedAt.Valid {
 		ts := formatTimestamp(user.EmailVerifiedAt.Time)
@@ -46,6 +48,7 @@ func userToResponse(user database.User) userResponse {
 		Username:        user.Username,
 		EmailVerified:   user.EmailVerified,
 		EmailVerifiedAt: verifiedAt,
+		PendingEmail:    pendingEmail,
 		CreatedAt:       formatTimestamp(user.CreatedAt.Time),
 		UpdatedAt:       formatTimestamp(user.UpdatedAt.Time),
 	}

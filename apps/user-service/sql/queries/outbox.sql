@@ -13,3 +13,9 @@ FOR UPDATE SKIP LOCKED;
 UPDATE outbox
 SET status = 'PUBLISHED', published_at = now()
 WHERE id = $1;
+
+-- name: CountAndOldestPendingOutbox :one
+SELECT COUNT(*)::bigint AS pending_count,
+       COALESCE(EXTRACT(EPOCH FROM (now() - MIN(created_at))), 0)::double precision AS oldest_pending_age_seconds
+FROM outbox
+WHERE status = 'PENDING';

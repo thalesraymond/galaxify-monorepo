@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.34.0"
@@ -21,6 +23,7 @@ type Option func(*setupConfig)
 type setupConfig struct {
 	exporter      sdktrace.SpanExporter
 	spanProcessor sdktrace.SpanProcessor
+	metricReader  sdkmetric.Reader
 	logger        *slog.Logger
 }
 
@@ -47,13 +50,18 @@ func WithLogger(logger *slog.Logger) Option {
 	}
 }
 
-// Setup configures the global OpenTelemetry TracerProvider and W3C
-// TraceContext propagator for the given serviceName.
+// Setup configures the global OpenTelemetry TracerProvider, MeterProvider, and
+// W3C TraceContext propagator for the given serviceName.
 //
 // When OTEL_EXPORTER_OTLP_ENDPOINT is unset or OTEL_SDK_DISABLED=true (and no
 // test exporter/processor option is supplied), Setup installs a live
 // non-exporting TracerProvider so valid traceparent/tracestate IDs are still
 // generated, persisted, propagated, and logged with zero network I/O.
+//
+// For metrics, Setup always wires an in-memory Prometheus reader served via
+// PrometheusHandler() (zero network I/O), and enables OTLP/HTTP metric export
+// strictly when OTEL_EXPORTER_OTLP_METRICS_ENDPOINT is set and
+// OTEL_SDK_DISABLED != "true".
 func Setup(ctx context.Context, serviceName string, opts ...Option) (func(context.Context) error, error) {
 	cfg := setupConfig{logger: slog.Default()}
 	for _, opt := range opts {
@@ -91,7 +99,7 @@ func Setup(ctx context.Context, serviceName string, opts ...Option) (func(contex
 		exp, err := otlptracehttp.New(ctx)
 		if err != nil {
 			// Collector setup failure must not prevent service startup.
-			cfg.logger.Warn("failed to initialize OTLP/HTTP trace exporter; continuing without export", "error", err)
+			cfg.logger.WarnContext(ctx, "failed to initialize OTLP/HTTP trace exporter; continuing without export", "error", err)
 		} else {
 			tpOpts = append(tpOpts, sdktrace.WithBatcher(exp))
 		}
@@ -100,7 +108,16 @@ func Setup(ctx context.Context, serviceName string, opts ...Option) (func(contex
 	tp := sdktrace.NewTracerProvider(tpOpts...)
 	otel.SetTracerProvider(tp)
 
-	return tp.Shutdown, nil
+	mp, err := setupMeterProvider(ctx, res, cfg)
+	if err != nil {
+		_ = tp.Shutdown(ctx)
+		return nil, err
+	}
+	otel.SetMeterProvider(mp)
+
+	return func(shutdownCtx context.Context) error {
+		return errors.Join(tp.Shutdown(shutdownCtx), mp.Shutdown(shutdownCtx))
+	}, nil
 }
 
 func shouldEnableOTLPExporter() bool {
