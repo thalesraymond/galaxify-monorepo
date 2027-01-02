@@ -36,6 +36,7 @@ type Account struct {
 	Username        string
 	EmailVerified   bool
 	EmailVerifiedAt *time.Time
+	PendingEmail    *string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
@@ -63,6 +64,7 @@ type Store interface {
 	UpdateUserUsername(ctx context.Context, arg database.UpdateUserUsernameParams) (database.User, error)
 	DeleteUserByID(ctx context.Context, id pgtype.UUID) error
 	InsertOutbox(ctx context.Context, arg database.InsertOutboxParams) error
+	GetActiveEmailChangeRequestForUser(ctx context.Context, arg database.GetActiveEmailChangeRequestForUserParams) (database.EmailChangeRequest, error)
 }
 
 var hashPassword = auth.HashPassword
@@ -86,14 +88,21 @@ func NewManager(store Store, txStarter events.TxStarter, storeFactory func(tx pg
 
 // Get retrieves a Player Account by ID.
 func (m *manager) Get(ctx context.Context, userID uuid.UUID) (Account, error) {
-	user, err := m.store.GetUserByID(ctx, pgtype.UUID{Bytes: userID, Valid: true})
+	pgID := pgtype.UUID{Bytes: userID, Valid: true}
+	user, err := m.store.GetUserByID(ctx, pgID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Account{}, ErrNotFound
 		}
 		return Account{}, fmt.Errorf("get account: %w", err)
 	}
-	return accountFromDatabase(user), nil
+	pendingEmail, err := m.lookupPendingEmail(ctx, pgID)
+	if err != nil {
+		return Account{}, fmt.Errorf("get pending email: %w", err)
+	}
+	acc := accountFromDatabase(user)
+	acc.PendingEmail = pendingEmail
+	return acc, nil
 }
 
 // Register creates a new Player Account and stages the user.created outbox
@@ -145,9 +154,10 @@ func (m *manager) Register(ctx context.Context, input RegisterInput) (Account, e
 
 // UpdateUsername updates a Player Account's username.
 func (m *manager) UpdateUsername(ctx context.Context, userID uuid.UUID, username string) (Account, error) {
+	pgID := pgtype.UUID{Bytes: userID, Valid: true}
 	user, err := m.store.UpdateUserUsername(ctx, database.UpdateUserUsernameParams{
 		Username: username,
-		ID:       pgtype.UUID{Bytes: userID, Valid: true},
+		ID:       pgID,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -158,7 +168,28 @@ func (m *manager) UpdateUsername(ctx context.Context, userID uuid.UUID, username
 		}
 		return Account{}, fmt.Errorf("update account username: %w", err)
 	}
-	return accountFromDatabase(user), nil
+	pendingEmail, err := m.lookupPendingEmail(ctx, pgID)
+	if err != nil {
+		return Account{}, fmt.Errorf("get pending email: %w", err)
+	}
+	acc := accountFromDatabase(user)
+	acc.PendingEmail = pendingEmail
+	return acc, nil
+}
+
+func (m *manager) lookupPendingEmail(ctx context.Context, userID pgtype.UUID) (*string, error) {
+	req, err := m.store.GetActiveEmailChangeRequestForUser(ctx, database.GetActiveEmailChangeRequestForUserParams{
+		UserID:    userID,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	email := req.NewEmail
+	return &email, nil
 }
 
 // Delete verifies the supplied password outside the database transaction, then
@@ -228,7 +259,7 @@ func mapUniqueConstraintError(err error) (error, bool) {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		switch pgErr.ConstraintName {
-		case "users_email_key":
+		case "users_email_key", "users_email_lower_idx":
 			return ErrEmailTaken, true
 		case "users_username_lower_idx":
 			return ErrUsernameTaken, true

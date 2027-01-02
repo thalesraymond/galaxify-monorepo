@@ -81,7 +81,7 @@ func (h *SessionHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sharedhttp.WriteJSON(w, http.StatusOK, authSessionResponse{
-		User:         userToResponse(res.User),
+		User:         userToResponse(res.User, res.PendingEmail),
 		AccessToken:  accessToken,
 		RefreshToken: res.RefreshToken,
 	})

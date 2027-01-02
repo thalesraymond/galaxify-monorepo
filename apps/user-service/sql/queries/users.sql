@@ -7,6 +7,10 @@ RETURNING *;
 SELECT * FROM users
 WHERE email = $1;
 
+-- name: GetUserIDByNormalizedEmail :one
+SELECT id FROM users
+WHERE LOWER(TRIM(email)) = $1;
+
 -- name: GetUserByEmailForUpdate :one
 SELECT * FROM users
 WHERE email = $1
@@ -33,6 +37,15 @@ SET email_verified = true,
     email_verified_at = COALESCE(email_verified_at, now()),
     updated_at = now()
 WHERE id = $1 AND email = $2;
+
+-- name: UpdateUserEmailVerified :one
+UPDATE users
+SET email = $1,
+    email_verified = true,
+    email_verified_at = now(),
+    updated_at = now()
+WHERE id = $2
+RETURNING *;
 
 -- name: UpdateUserPasswordHash :exec
 UPDATE users

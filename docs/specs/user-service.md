@@ -437,7 +437,12 @@ cascade-delete their per-user data on receipt.
 | `USER_VERIFICATION_TOKEN_INVALID` | 400  | Verification token invalid, revoked, or email-mismatched |
 | `USER_VERIFICATION_TOKEN_REUSED` | 409   | Verification token already consumed       |
 | `USER_VERIFICATION_TOKEN_EXPIRED` | 410  | Verification token expired                |
-| `USER_EMAIL_DELIVERY_UNAVAILABLE` | 503  | Verification email provider unavailable   |
+| `USER_EMAIL_CHANGE_RATE_LIMITED` | 429   | Per-user email-change request/resend limit (`Retry-After`) |
+| `USER_EMAIL_CHANGE_NOT_PENDING` | 409    | No active non-expired pending email-change request to resend |
+| `USER_EMAIL_CHANGE_TOKEN_INVALID` | 400  | Email-change token invalid or revoked     |
+| `USER_EMAIL_CHANGE_TOKEN_REUSED` | 409   | Email-change token already consumed       |
+| `USER_EMAIL_CHANGE_TOKEN_EXPIRED` | 410  | Email-change token expired                |
+| `USER_EMAIL_DELIVERY_UNAVAILABLE` | 503  | Verification or email-change delivery provider unavailable |
 | `AUTH_INVALID_TOKEN`       | 401         | Refresh token invalid, expired, or reused |
 | `AUTH_SERVICE_UNAVAILABLE` | 503         | Refresh-token database/infrastructure failure; retry with the same token |
 | `AUTH_MISSING_HEADER`      | 401         | No Authorization header (middleware)      |
@@ -561,3 +566,41 @@ Key rotation is operated via transactional CLI subcommands (`user-service keys <
 - `pkg/auth.SimpleJWKSCache` enforces a configurable **5-minute default max cache TTL**, lazily evaluated under `singleflight` on `GetKey`, while preserving the 10-second `minRefreshInterval` cooldown on unknown-`kid` misses.
 - If a TTL-triggered `FetchJWKS` fails during an outage, `SimpleJWKSCache` logs a warning, continues serving already-known cached keys (naturally bounded by the 15-minute access-token `exp`), and applies the 10-second cooldown before retrying; unknown `kid`s still return `AUTH_KEY_FETCH_FAILED`.
 - JWT `exp` validation remains strict (no added clock-skew leeway in `VerifyAccessTokenWithCache`).
+
+---
+
+## 12. Verified email change contract (#345)
+
+**Status:** Implemented (#345). Source: issue #345 (settled grilling decisions) and parent #320, building on #331 (§10) and #332 (§9).
+
+### Storage, normalization, and atomic uniqueness
+
+- **Schema (`011_email_change.sql`):**
+  - Adds functional unique index `users_email_lower_idx ON users (LOWER(TRIM(email)))` enforcing normalized uniqueness at the database boundary alongside `users_email_key`.
+  - Adds `email_change_requests (id, user_id FK users(id) ON DELETE CASCADE, new_email, token_hash UNIQUE, expires_at, consumed_at, revoked_at, created_at)` with user-created and active-request partial indexes.
+- `users.email` and `users.email_verified` remain completely unchanged until confirmation succeeds.
+- `new_email` is normalized via `strings.ToLower(strings.TrimSpace(...))` before uniqueness checks, challenge storage, and confirmation update.
+- Uniqueness is checked at request time (`409 USER_EMAIL_TAKEN`) and re-enforced atomically at confirmation via the `users` unique constraints (`23505` → `409 USER_EMAIL_TAKEN`, rolling back without consuming the token). Two Players may hold concurrent pending requests for the same target address; the first to confirm wins (`200 OK`) and the second receives `409 USER_EMAIL_TAKEN` without consuming its token.
+- `UserResponse` (`GET /users/me`, `PATCH /users/me`, `POST /users`, `POST /auth/login`) exposes nullable `pending_email`, populated from the active non-expired `email_change_requests` row when present.
+
+### Reauthentication, replacement, resend, cancellation, and abuse controls
+
+- **`POST /users/me/email-change`** (auth-protected, `{ "new_email": "...", "current_password": "..." }`):
+  - Requires `current_password` reauthentication (`401 USER_INVALID_CREDENTIALS` on mismatch), rejects malformed/empty input or `new_email == normalized(user.Email)` with `422 VALIDATION_FAILED`, and checks normalized uniqueness (`409 USER_EMAIL_TAKEN`).
+  - Unverified accounts (`email_verified = false`) are allowed to initiate and confirm email changes.
+  - Atomically revokes any prior active pending requests for `user_id`, persists a fresh 256-bit CSPRNG SHA-256-hashed 24-hour challenge, commits, and dispatches `/confirm-email-change?token=...` via `mail.Sender.SendVerification`. On delivery failure, deletes the unsent row (preserving rate-limit quota) and returns `503 USER_EMAIL_DELIVERY_UNAVAILABLE`. On success, returns `202 Accepted` (`{ "status": "sent", "pending_email": "..." }`).
+- **`POST /users/me/email-change/resend`** (auth-protected, empty body, no password re-entry):
+  - Requires an active non-expired pending request (`409 USER_EMAIL_CHANGE_NOT_PENDING` if none exists; `409 USER_EMAIL_TAKEN` if another account has since claimed the address).
+  - Persists a new 24-hour challenge for the active `new_email` and sends the email before revoking older active tokens (`id < newID`). If delivery fails, deletes only the unsent row and returns `503 USER_EMAIL_DELIVERY_UNAVAILABLE`, keeping the prior active challenge intact. Returns `202 Accepted` (`{ "status": "sent", "pending_email": "..." }`).
+- **`DELETE /users/me/email-change`** (auth-protected): idempotently revokes any active pending email-change requests for the caller and returns `204 No Content`.
+- **Abuse controls & logging:** Per-user 60-second cooldown and 5/hour rolling cap (`429 USER_EMAIL_CHANGE_RATE_LIMITED` + `Retry-After`) span `POST /users/me/email-change` and `POST /users/me/email-change/resend`. Public `POST /auth/email-change/confirm` applies bounded per-IP token-bucket throttling (`10 req/min`, burst `10` → `429 USER_RATE_LIMITED` + `Retry-After`). Raw tokens, hashes, confirmation URLs, and email addresses are never written to `slog` logs or error envelopes.
+
+### Confirmation, previous-address notification, session revocation, and stale JWT claims
+
+- **`POST /auth/email-change/confirm`** (public, `{ "token": "..." }`):
+  - Acquires locks in canonical order (`users` → `email_change_requests` → `email_verification_tokens` → `refresh_tokens`) to prevent deadlocks with `session.Manager` (`Login`, `Rotate`, `Logout`, `ChangePassword`).
+  - Rejects missing/revoked tokens with `400 USER_EMAIL_CHANGE_TOKEN_INVALID`, consumed tokens with `409 USER_EMAIL_CHANGE_TOKEN_REUSED`, and expired tokens with `410 USER_EMAIL_CHANGE_TOKEN_EXPIRED`.
+  - Atomically updates `users.email = new_email`, `users.email_verified = true`, `users.email_verified_at = now()`, `users.updated_at = now()`, consumes the token, revokes any other active `email_change_requests` and stale `email_verification_tokens` for `user_id`, and deletes all `refresh_tokens` for `user_id`.
+  - Returns `200 OK` (`{ "email": "...", "email_verified": true }`) with no replacement tokens.
+- **Previous-address security notice:** After commit, dispatches a best-effort security notice to `oldEmail` via `mail.Sender.SendEmailChangedNotice` (including for previously unverified accounts). Delivery failure logs a warning without PII or secrets and never rolls back the confirmed change.
+- **Stale access-JWT `email` claim:** Retains ADR-0003 / #332 local EdDSA/JWKS verification without token denylists or per-request `user_db` lookups. Previously issued access JWTs remain valid up to their normal 15-minute `exp` carrying the pre-change `email` claim; downstream services authorize by `sub` (`user_id`), and `GET /users/me` returns the authoritative email.

@@ -17,6 +17,7 @@ import (
 
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/account"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/database"
+	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/emailchange"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/handler"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/keys"
 	"github.com/thalesraymond/galaxify-monorepo/apps/user-service/internal/mail"
@@ -155,8 +156,17 @@ func run(logger *slog.Logger) error {
 		appBaseURL,
 		logger,
 	)
+	emailChangeSvc := emailchange.NewService(
+		pool,
+		func(tx pgx.Tx) emailchange.Store { return database.New(tx) },
+		db,
+		mailSender,
+		appBaseURL,
+		logger,
+	)
 	signupLimiter := ratelimit.NewIPLimiter(10, 10, 10_000)
 	confirmLimiter := ratelimit.NewIPLimiter(10, 10, 10_000)
+	emailChangeConfirmLimiter := ratelimit.NewIPLimiter(10, 10, 10_000)
 
 	accountManager := account.NewManager(db, pool, func(tx pgx.Tx) account.Store { return database.New(tx) })
 
@@ -179,6 +189,9 @@ func run(logger *slog.Logger) error {
 
 	verificationHandler := handler.NewVerificationHandler(verificationSvc, authHandshake, confirmLimiter, logger)
 	verificationHandler.RegisterRoutes(mux)
+
+	emailChangeHandler := handler.NewEmailChangeHandler(emailChangeSvc, authHandshake, emailChangeConfirmLimiter, logger)
+	emailChangeHandler.RegisterRoutes(mux)
 
 	outboxDrainer := events.NewOutboxDrainer(func(ctx context.Context) (events.OutboxBatch, error) {
 		tx, err := pool.Begin(ctx)
