@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -37,6 +38,7 @@ type Rotation struct {
 // issuance timestamp captured inside the account-wide serialization boundary.
 type LoginResult struct {
 	User         database.User
+	PendingEmail *string
 	RefreshToken string
 	IssuedAt     time.Time
 }
@@ -63,6 +65,7 @@ type Store interface {
 	GetUserByIDForUpdate(ctx context.Context, id pgtype.UUID) (database.User, error)
 	GetUserByEmailForUpdate(ctx context.Context, email string) (database.User, error)
 	UpdateUserPasswordHash(ctx context.Context, arg database.UpdateUserPasswordHashParams) error
+	GetActiveEmailChangeRequestForUser(ctx context.Context, arg database.GetActiveEmailChangeRequestForUserParams) (database.EmailChangeRequest, error)
 }
 
 type ManagerStoreFactory func(pgx.Tx) Store
@@ -90,8 +93,9 @@ func (m *manager) Login(ctx context.Context, email, password string) (LoginResul
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	store := m.newStore(tx)
-	// Lock the user row so password-based login serializes with password changes.
-	user, err := store.GetUserByEmailForUpdate(ctx, email)
+	normalizedEmail := strings.ToLower(strings.TrimSpace(email))
+	// Lock the user row so password-based login serializes with password and email changes.
+	user, err := store.GetUserByEmailForUpdate(ctx, normalizedEmail)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return LoginResult{}, ErrInvalidCredentials
 	}
@@ -107,6 +111,19 @@ func (m *manager) Login(ctx context.Context, email, password string) (LoginResul
 		return LoginResult{}, ErrInvalidCredentials
 	}
 
+	var pendingEmail *string
+	pendingReq, err := store.GetActiveEmailChangeRequestForUser(ctx, database.GetActiveEmailChangeRequestForUserParams{
+		UserID:    user.ID,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
+	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return LoginResult{}, fmt.Errorf("lookup pending email for login: %w", err)
+	}
+	if err == nil {
+		pe := pendingReq.NewEmail
+		pendingEmail = &pe
+	}
+
 	if _, err := store.InsertRefreshToken(ctx, database.InsertRefreshTokenParams{
 		UserID:    user.ID,
 		Token:     refreshToken,
@@ -120,7 +137,7 @@ func (m *manager) Login(ctx context.Context, email, password string) (LoginResul
 	if err := tx.Commit(ctx); err != nil {
 		return LoginResult{}, fmt.Errorf("commit login: %w", err)
 	}
-	return LoginResult{User: user, RefreshToken: refreshToken, IssuedAt: issuedAt}, nil
+	return LoginResult{User: user, PendingEmail: pendingEmail, RefreshToken: refreshToken, IssuedAt: issuedAt}, nil
 }
 
 func (m *manager) Rotate(ctx context.Context, presentedToken string) (rotation Rotation, err error) {

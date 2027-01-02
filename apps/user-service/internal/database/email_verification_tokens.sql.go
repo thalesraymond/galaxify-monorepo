@@ -32,6 +32,27 @@ func (q *Queries) DeleteEmailVerificationTokenByID(ctx context.Context, id int64
 	return err
 }
 
+const getEmailVerificationTokenByHash = `-- name: GetEmailVerificationTokenByHash :one
+SELECT id, user_id, email, token_hash, expires_at, consumed_at, revoked_at, created_at FROM email_verification_tokens
+WHERE token_hash = $1
+`
+
+func (q *Queries) GetEmailVerificationTokenByHash(ctx context.Context, tokenHash string) (EmailVerificationToken, error) {
+	row := q.db.QueryRow(ctx, getEmailVerificationTokenByHash, tokenHash)
+	var i EmailVerificationToken
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Email,
+		&i.TokenHash,
+		&i.ExpiresAt,
+		&i.ConsumedAt,
+		&i.RevokedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getEmailVerificationTokenByHashForUpdate = `-- name: GetEmailVerificationTokenByHashForUpdate :one
 SELECT id, user_id, email, token_hash, expires_at, consumed_at, revoked_at, created_at FROM email_verification_tokens
 WHERE token_hash = $1

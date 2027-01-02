@@ -25,6 +25,7 @@ const profile = {
   username: 'captain',
   email_verified: false,
   email_verified_at: null,
+  pending_email: null,
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 }

@@ -8,6 +8,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type EmailChangeRequest struct {
+	ID         int64
+	UserID     pgtype.UUID
+	NewEmail   string
+	TokenHash  string
+	ExpiresAt  pgtype.Timestamptz
+	ConsumedAt pgtype.Timestamptz
+	RevokedAt  pgtype.Timestamptz
+	CreatedAt  pgtype.Timestamptz
+}
+
 type EmailVerificationToken struct {
 	ID         int64
 	UserID     pgtype.UUID
