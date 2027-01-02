@@ -16,6 +16,7 @@ import (
 	"github.com/thalesraymond/galaxify-monorepo/pkg/auth"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/httpcontract"
 	"github.com/thalesraymond/galaxify-monorepo/pkg/sharedhttp"
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 func newShipConformance(t *testing.T, manager ship.Manager) (*http.ServeMux, http.Handler, *shipTestTokenSigner) {
@@ -24,6 +25,7 @@ func newShipConformance(t *testing.T, manager ship.Manager) (*http.ServeMux, htt
 	authHandshake := sharedhttp.NewAuthHandshake(auth.NewStaticJWKSCache(signer.kid, signer.priv.Public()))
 	mux := http.NewServeMux()
 	NewHealthHandler("ship-service").RegisterHealthRoutes(mux)
+	telemetry.RegisterMetricsRoute(mux)
 	NewShipHandler(manager, authHandshake, slog.New(slog.NewTextHandler(io.Discard, nil))).RegisterShipRoutes(mux)
 	return mux, sharedhttp.RequestIDMiddleware(mux), signer
 }

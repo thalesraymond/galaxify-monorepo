@@ -14,6 +14,7 @@ type Querier interface {
 	AddMaterials(ctx context.Context, arg AddMaterialsParams) (Ship, error)
 	ApplyDamage(ctx context.Context, arg ApplyDamageParams) (Ship, error)
 	BackfillShipRevisions(ctx context.Context, limit int32) ([]Ship, error)
+	CountAndOldestPendingOutbox(ctx context.Context) (CountAndOldestPendingOutboxRow, error)
 	CountPendingOutbox(ctx context.Context) (int64, error)
 	CountShipRevisionStats(ctx context.Context) (CountShipRevisionStatsRow, error)
 	CreateShip(ctx context.Context, arg CreateShipParams) error

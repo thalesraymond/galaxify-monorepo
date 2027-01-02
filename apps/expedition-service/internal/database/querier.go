@@ -12,6 +12,7 @@ import (
 
 type Querier interface {
 	ConfirmFunding(ctx context.Context, arg ConfirmFundingParams) (Expedition, error)
+	CountAndOldestPendingOutbox(ctx context.Context) (CountAndOldestPendingOutboxRow, error)
 	CountFleetMembers(ctx context.Context, fleetID pgtype.UUID) (int64, error)
 	CreateTestTable(ctx context.Context, name string) (TestTable, error)
 	DeleteFleetMember(ctx context.Context, arg DeleteFleetMemberParams) error

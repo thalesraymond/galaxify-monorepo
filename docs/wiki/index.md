@@ -28,6 +28,21 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
 
 ## Decisions
 
+- [Event-delivery health metrics and local trace walkthrough (#338)](../specs/cross-cutting.md) —
+  On 2027-01-02, #338 extended `pkg/telemetry.Setup` with an OpenTelemetry
+  `MeterProvider` (in-memory Prometheus reader served on `GET /metrics` across
+  all 4 HTTP services, excluded from OpenAPI and `DrainAfterRequest`; optional
+  OTLP/HTTP metric push gated strictly on `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`
+  so local Jaeger `:4318` receives zero `/v1/metrics` pushes), instrumented all
+  6 low-cardinality delivery metrics (`galaxify_outbox_pending_count`,
+  `galaxify_outbox_oldest_pending_age_seconds`,
+  `galaxify_outbox_publish_duration_seconds`,
+  `galaxify_outbox_publish_failures_total`,
+  `galaxify_event_consumer_retries_total`, `galaxify_event_dlq_messages_total`)
+  in `pkg/events` with `CountAndOldestPendingOutbox` across all 4 services and
+  `WithDrainerServiceName` across all services/workers, and documented
+  ADR-0016-aligned thresholds plus the runnable local Daily-to-Ship trace and
+  RabbitMQ outage/recovery walkthrough in `docs/specs/cross-cutting.md`.
 - [Dead-letter inspection and targeted replay CLI (ADR-0009 addendum)](../adr/0009-dead-letter-and-alternate-exchanges.md) —
   On 2027-01-01, #336 added `pkg/events/dlq.go` and the operator-only CLI
   `workers/dlq-replay` (registered in `go.work` and `Makefile`, no HTTP admin

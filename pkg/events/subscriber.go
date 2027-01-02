@@ -54,6 +54,7 @@ type Subscriber struct {
 	retrySchedule       []time.Duration
 	retryPublisher      RetryPublisher
 	retryPublishBackoff time.Duration
+	metrics             subscriberMetricsRecorder
 
 	mu sync.RWMutex
 	wg sync.WaitGroup
@@ -299,6 +300,9 @@ func (s *Subscriber) handleDelivery(ctx context.Context, handlers map[string]Han
 	handler, ok := handlers[msg.RoutingKey]
 	if !ok {
 		span.End()
+		// Use UnknownLabelValue for unregistered routing keys so untrusted or
+		// arbitrary routing keys cannot introduce unbounded metric cardinality.
+		s.metrics.recordDLQ(handlerCtx, s.serviceName, UnknownLabelValue, DLQReasonUnregistered)
 		s.logger.WarnContext(handlerCtx, "No handler registered for event type",
 			"event_type", msg.RoutingKey,
 		)
@@ -371,6 +375,7 @@ func (s *Subscriber) handleDelivery(ctx context.Context, handlers map[string]Han
 		}
 
 		span.End()
+		s.metrics.recordRetry(handlerCtx, s.serviceName, msg.RoutingKey, nextTier)
 		s.logger.WarnContext(handlerCtx, "Scheduled delayed consumer retry",
 			"event_id", eventID,
 			"event_type", msg.RoutingKey,
@@ -383,11 +388,12 @@ func (s *Subscriber) handleDelivery(ctx context.Context, handlers map[string]Han
 		return
 	}
 
-	classification := "non_retryable"
+	classification := DLQReasonNonRetryable
 	if retryable {
-		classification = "exhausted"
+		classification = DLQReasonExhausted
 	}
 	span.End()
+	s.metrics.recordDLQ(handlerCtx, s.serviceName, msg.RoutingKey, classification)
 	s.logger.ErrorContext(handlerCtx, "Handler error, dead-lettering message",
 		"event_id", eventID,
 		"event_type", msg.RoutingKey,
@@ -432,11 +438,11 @@ func (s *Subscriber) setupBrokerQueue(eventType string) (amqp091.Queue, error) {
 
 	if len(s.retrySchedule) > 0 {
 		if err := s.channel.QueueBind(
-			queueName,                         // queue name
-			eventType,                         // routing key
+			queueName,                        // queue name
+			eventType,                        // routing key
 			retryExchangeName(s.serviceName), // exchange
-			false,                             // no-wait
-			nil,                               // arguments
+			false,                            // no-wait
+			nil,                              // arguments
 		); err != nil {
 			return amqp091.Queue{}, fmt.Errorf("failed to bind queue to retry exchange: %w", err)
 		}

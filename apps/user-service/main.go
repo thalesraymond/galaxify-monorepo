@@ -104,6 +104,26 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("ping postgres: %w", err)
 	}
 
+	db := database.New(pool)
+	outboxMetricsReg, err := events.RegisterOutboxMetrics(serviceName, func(ctx context.Context) (events.OutboxBacklogSnapshot, error) {
+		row, err := db.CountAndOldestPendingOutbox(ctx)
+		if err != nil {
+			return events.OutboxBacklogSnapshot{}, err
+		}
+		return events.OutboxBacklogSnapshot{
+			PendingCount:            row.PendingCount,
+			OldestPendingAgeSeconds: row.OldestPendingAgeSeconds,
+		}, nil
+	}, logger)
+	if err != nil {
+		return fmt.Errorf("register outbox metrics: %w", err)
+	}
+	defer func() {
+		if err := outboxMetricsReg.Unregister(); err != nil {
+			logger.Warn("unregister outbox metrics", "error", err)
+		}
+	}()
+
 	conn, err := rabbitmq.Connect(amqpURL)
 	if err != nil {
 		return err
@@ -126,7 +146,6 @@ func run(logger *slog.Logger) error {
 	logger.Info("Bootstrapping and loading signing keyring")
 
 	mux := http.NewServeMux()
-	db := database.New(pool)
 	if _, err := keys.BootstrapActiveKey(timeoutCtx, db); err != nil {
 		return fmt.Errorf("failed to bootstrap active signing key: %w", err)
 	}
@@ -139,6 +158,7 @@ func run(logger *slog.Logger) error {
 
 	healthHandler := handler.NewUserHealthHandler(serviceName)
 	healthHandler.RegisterHealthRoutes(mux)
+	telemetry.RegisterMetricsRoute(mux)
 
 	tokenIssuer := handler.NewTokenIssuer(keyring, db)
 
@@ -186,7 +206,7 @@ func run(logger *slog.Logger) error {
 			return nil, err
 		}
 		return outbox.NewOutboxBatch(tx), nil
-	}, publisher, logger)
+	}, publisher, logger, events.WithDrainerServiceName(serviceName))
 
 	srv := &http.Server{
 		Addr:    httpAddr,

@@ -1,10 +1,14 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/thalesraymond/galaxify-monorepo/pkg/telemetry"
 )
 
 func TestHealthHandler(t *testing.T) {
@@ -43,5 +47,33 @@ func TestHealthHandlerRejectsOtherMethods(t *testing.T) {
 
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST /health status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
+	}
+}
+
+func TestMetricsRoute(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")
+	shutdown, err := telemetry.Setup(t.Context(), "daily-service")
+	if err != nil {
+		t.Fatalf("telemetry.Setup: %v", err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+
+	mux := http.NewServeMux()
+	telemetry.RegisterMetricsRoute(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/plain") {
+		t.Errorf("GET /metrics Content-Type = %q, want Prometheus text/plain", ct)
+	}
+
+	postRec := httptest.NewRecorder()
+	mux.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/metrics", nil))
+	if postRec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /metrics status = %d, want %d", postRec.Code, http.StatusMethodNotAllowed)
 	}
 }

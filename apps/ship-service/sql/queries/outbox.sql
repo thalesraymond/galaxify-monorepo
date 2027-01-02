@@ -16,3 +16,9 @@ WHERE id = $1;
 
 -- name: CountPendingOutbox :one
 SELECT COUNT(*)::bigint FROM outbox WHERE status = 'PENDING';
+
+-- name: CountAndOldestPendingOutbox :one
+SELECT COUNT(*)::bigint AS pending_count,
+       COALESCE(EXTRACT(EPOCH FROM (now() - MIN(created_at))), 0)::double precision AS oldest_pending_age_seconds
+FROM outbox
+WHERE status = 'PENDING';

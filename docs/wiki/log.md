@@ -432,3 +432,27 @@ plus an explicit selector (exact `--confirm <N>` match for `--all`), dot-safe
 `Nack(false, true)`, 30-day (`720h`) retention guard, malformed skip/purge
 handling, and allowlist-based PII redaction. Updated ADR-0009 addendum and
 `docs/specs/cross-cutting.md`.
+
+## [2027-01-02] implement | Event-delivery health metrics and local trace walkthrough (#338)
+
+Extended `pkg/telemetry` (`Setup`, `WithMetricReader`, `PrometheusHandler`,
+`RegisterMetricsRoute`) to configure an OpenTelemetry `MeterProvider` with an
+in-memory Prometheus exporter (zero network I/O, fresh registry per `Setup`,
+`WithoutScopeInfo()`) and optional OTLP/HTTP push gated strictly on
+`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` when `OTEL_SDK_DISABLED != "true"`.
+Added `pkg/events/metrics.go`, `WithDrainerServiceName`, and
+`RegisterOutboxMetrics` (2s callback timeout, 0 on empty outbox, error omits
+fake zeros) covering all 6 low-cardinality metrics (`galaxify_outbox_pending_count`,
+`galaxify_outbox_oldest_pending_age_seconds`,
+`galaxify_outbox_publish_duration_seconds`,
+`galaxify_outbox_publish_failures_total`,
+`galaxify_event_consumer_retries_total`, `galaxify_event_dlq_messages_total`),
+skipping `/metrics` in `OutboxDrainer.DrainAfterRequest`, and normalizing
+unregistered routing keys to `event_type="unknown"` on DLQ metrics. Added
+`CountAndOldestPendingOutbox` sqlc query, `GET /metrics` route, and
+`WithDrainerServiceName` across all 4 HTTP services (`user`, `daily`, `ship`,
+`expedition`) and wired `WithDrainerServiceName` in `workers/daily-cron`,
+`workers/expedition-worker`, and `workers/outbox-relay` (`cfg.ServiceName`).
+Documented metric schema, ADR-0016-aligned thresholds, and the runnable local
+Daily-to-Ship trace + RabbitMQ outage/recovery walkthrough in
+`docs/specs/cross-cutting.md`.

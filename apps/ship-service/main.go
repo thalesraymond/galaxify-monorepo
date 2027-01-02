@@ -87,6 +87,26 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("ping postgres: %w", err)
 	}
 
+	db := database.New(pool)
+	outboxMetricsReg, err := events.RegisterOutboxMetrics(serviceName, func(ctx context.Context) (events.OutboxBacklogSnapshot, error) {
+		row, err := db.CountAndOldestPendingOutbox(ctx)
+		if err != nil {
+			return events.OutboxBacklogSnapshot{}, err
+		}
+		return events.OutboxBacklogSnapshot{
+			PendingCount:            row.PendingCount,
+			OldestPendingAgeSeconds: row.OldestPendingAgeSeconds,
+		}, nil
+	}, logger)
+	if err != nil {
+		return fmt.Errorf("register outbox metrics: %w", err)
+	}
+	defer func() {
+		if err := outboxMetricsReg.Unregister(); err != nil {
+			logger.Warn("unregister outbox metrics", "error", err)
+		}
+	}()
+
 	conn, err := rabbitmq.Connect(amqpURL)
 	if err != nil {
 		return err
@@ -170,8 +190,9 @@ func run(logger *slog.Logger) error {
 
 	mux := http.NewServeMux()
 	handler.NewHealthHandler(serviceName).RegisterHealthRoutes(mux)
+	telemetry.RegisterMetricsRoute(mux)
 	shipManager := ship.NewManager(
-		database.New(pool),
+		db,
 		pool,
 		func(tx pgx.Tx) ship.Store { return database.New(tx) },
 	)
@@ -183,7 +204,7 @@ func run(logger *slog.Logger) error {
 			return nil, err
 		}
 		return ship.NewOutboxBatch(tx), nil
-	}, eventPublisher, logger)
+	}, eventPublisher, logger, events.WithDrainerServiceName(serviceName))
 
 	srv := &http.Server{
 		Addr:    httpAddr,

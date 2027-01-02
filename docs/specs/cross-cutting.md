@@ -638,6 +638,148 @@ Governed by [ADR-0019](../adr/0019-distributed-trace-context-propagation.md).
 - `Subscriber` extracts `traceparent`/`tracestate` from `Delivery.Headers` into a `SpanKindConsumer` span (`<event_type> process`). Delayed/republish retries preserve the upstream `traceparent`/`tracestate` as sibling spans, recording `retry_count` (`x-retry-count`) and linking to `x-prior-span-context` when present.
 - Tokens, passwords, emails, usernames, Daily `title`/`description`, raw bodies, SQL parameters, and credential-bearing URLs are excluded from all spans, links, `tracestate`, and logs.
 
+### Event-delivery health metrics (`pkg/telemetry`, `pkg/events`, #338)
+
+#### Exposure architecture
+
+- `telemetry.Setup(ctx, serviceName, opts...)` initializes an OpenTelemetry `MeterProvider` alongside `TracerProvider` with zero network I/O by default:
+  - **HTTP services (`user-service`, `daily-service`, `ship-service`, `expedition-service`)** attach an in-memory OpenTelemetry Prometheus exporter (`go.opentelemetry.io/otel/exporters/prometheus`, with scope info disabled so series stay clean) and expose an unauthenticated internal operational endpoint `GET /metrics` via `telemetry.RegisterMetricsRoute(mux)` (excluded from `docs/openapi/*.yaml`). `OutboxDrainer.DrainAfterRequest` skips `/metrics` so scrapes never trigger outbox drains or inflate publish failure counts during broker outages.
+  - **Short-lived scheduled jobs (`workers/outbox-relay`) and background workers (`workers/daily-cron`, `workers/expedition-worker`)** support optional OTLP/HTTP metric push (`otlpmetrichttp`) gated **strictly** on `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` (when `OTEL_SDK_DISABLED != "true"`). Leaving `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` unset while `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` points traces at local Jaeger performs zero `/v1/metrics` pushes and preserves ADR-0016 scale-to-zero behavior without requiring an always-on HTTP server or Pushgateway.
+
+#### Metric catalog, units, buckets, and cardinality rules
+
+All 6 event-delivery health metrics use strictly bounded labels. **`player_id`, `user_id`, `event_id`, `request_id`, `trace_id`, and raw error strings are forbidden as metric labels.**
+
+| Metric | Instrument | Unit | Allowed Labels | Buckets / Domain | Source |
+| --- | --- | --- | --- | --- | --- |
+| `galaxify_outbox_pending_count` | ObservableGauge | `{events}` | `service` | `>= 0` (`0` when empty) | `events.RegisterOutboxMetrics` via `CountAndOldestPendingOutbox` (`2s` timeout, uses `outbox_pending_idx`) |
+| `galaxify_outbox_oldest_pending_age_seconds` | ObservableGauge | `s` | `service` | `>= 0` (`0` when empty) | `events.RegisterOutboxMetrics` via `CountAndOldestPendingOutbox` (`2s` timeout, uses `outbox_pending_idx`) |
+| `galaxify_outbox_publish_duration_seconds` | Histogram | `s` | `service`, `event_type`, `outcome` (`success` \| `error`) | `[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]` | `OutboxDrainer.DrainBatch` around `Publisher.Publish` |
+| `galaxify_outbox_publish_failures_total` | Counter | `{failures}` | `service`, `event_type` | monotonic counter | `OutboxDrainer.DrainBatch` on `Publisher.Publish` error |
+| `galaxify_event_consumer_retries_total` | Counter | `{retries}` | `service`, `event_type`, `retry_tier` (`1`..`5`) | monotonic counter | `Subscriber.handleDelivery` after confirmed retry publish |
+| `galaxify_event_dlq_messages_total` | Counter | `{messages}` | `service`, `event_type`, `reason` (`non_retryable` \| `exhausted` \| `unregistered`) | monotonic counter (`event_type="unknown"` when `reason="unregistered"`) | `Subscriber.handleDelivery` on `Nack(false, false)` to `galaxify.dlx` |
+
+- `events.NewOutboxDrainer` accepts `events.WithDrainerServiceName(name)` (defaulting to `"unknown"` when unset) and is wired in all 4 HTTP services, `workers/daily-cron`, `workers/expedition-worker`, and `workers/outbox-relay` (`cfg.ServiceName`).
+- Outbox backlog scrapes run a single query (`CountAndOldestPendingOutbox`) with a strict `2s` timeout; on DB error, the callback logs a warning and omits the observation rather than emitting misleading zeros.
+
+#### Operational thresholds (aligned with ADR-0016)
+
+Thresholds are anchored to [ADR-0016](../adr/0016-scheduled-outbox-relay.md)'s **2-minute healthy commit-to-broker-ack delivery objective** (45s relay execution budget, 50-row batch size, 20-batch cap = 1,000 rows/run). These are operational inspection/alerting thresholds, **not** a hard SLA or end-to-end projection guarantee:
+
+| Metric | Warning | Critical | Rationale |
+| --- | --- | --- | --- |
+| `galaxify_outbox_oldest_pending_age_seconds` | `> 120s` | `> 300s` | Exceeds ADR-0016's 2-minute healthy objective (`120s`); `> 300s` indicates a multi-minute outage or stalled relay. |
+| `galaxify_outbox_pending_count` | `> 500` | `> 1000` | `500` is 50% of single-run relay capacity (`20 batches * 50 rows = 1000`); `> 1000` exceeds one scheduled run. |
+| `galaxify_outbox_publish_duration_seconds` | `p95 > 1s` | `p95 > 5s` | High per-message publish latency threatens the 45-second relay execution budget on 50-row batches. |
+| `galaxify_outbox_publish_failures_total` | Sustained rate `> 0` over `2m` | 2+ consecutive relay runs failing or retry exhaustion | Indicates broker connectivity or publisher confirmation failures leaving rows `PENDING`. |
+| `galaxify_event_dlq_messages_total` | Any `increase > 0` | Sustained increase or critical domain event in DLQ | Permanently rejected or retry-exhausted messages require operator inspection/replay via `workers/dlq-replay` (#336). |
+
+#### Runnable local Daily-to-Ship trace & broker outage/recovery walkthrough
+
+Prerequisites: Docker Compose, Go, `goose`, `curl`, and `jq`.
+
+1. **Start the local stack with Jaeger tracing enabled** (`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` remains unset so services/workers emit zero failing `/v1/metrics` pushes to Jaeger):
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 make dev
+```
+
+Wait until all services report healthy (`user-service` `:8081`, `daily-service` `:8082`, `ship-service` `:8083`, `expedition-service` `:8084`, Jaeger UI `http://localhost:16686`).
+
+2. **Sign up a Player, create a Daily, and verify the healthy Daily-to-Ship trace**:
+
+```sh
+# 2a. Register a Player and capture the access token
+TOKEN=$(curl -sS -X POST http://localhost:8081/users \
+  -H 'Content-Type: application/json' \
+  -d "{\"email\":\"trace-$(date +%s)@example.com\",\"username\":\"trace_$(date +%s)\",\"password\":\"secret123\"}" \
+  | jq -r '.access_token')
+
+# 2b. Wait briefly for user.created to provision daily_db and ship_db
+sleep 2
+curl -sS http://localhost:8083/ships/me -H "Authorization: Bearer $TOKEN" | jq .
+
+# 2c. Create a MEDIUM Daily (+20 materials on completion)
+DAILY_ID=$(curl -sS -X POST http://localhost:8082/dailies \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Trace walkthrough","difficulty":"MEDIUM","due_date":"2030-01-01T12:00:00Z","time_zone":"UTC"}' \
+  | jq -r '.id')
+
+# 2d. Complete the Daily with an explicit traceparent so you can look up the trace directly
+TRACE_ID=$(openssl rand -hex 16)
+SPAN_ID=$(openssl rand -hex 8)
+curl -sS -X POST "http://localhost:8082/dailies/$DAILY_ID/complete" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "traceparent: 00-$TRACE_ID-$SPAN_ID-01" | jq .
+echo "Healthy trace_id: $TRACE_ID"
+
+# 2e. Confirm Ship materials increased by 20 and daily-service outbox backlog is 0
+sleep 2
+curl -sS http://localhost:8083/ships/me -H "Authorization: Bearer $TOKEN" | jq .
+curl -sS http://localhost:8082/metrics | grep '^galaxify_outbox_'
+```
+
+Open Jaeger at `http://localhost:16686/trace/<TRACE_ID>` and confirm one continuous causal trace:
+- `daily-service`: `POST /dailies/{id}/complete` (`SpanKindServer`)
+- `daily-service`: `daily.completed publish` (`SpanKindProducer`, linked via Span Link to internal `outbox.drain`)
+- `ship-service`: `daily.completed process` (`SpanKindConsumer`)
+- `ship-service`: `ship.status_updated publish` (`SpanKindProducer`, linked via Span Link to `outbox.drain`)
+
+3. **Exercise a RabbitMQ outage and verify outbox metrics + recovery**:
+
+```sh
+# 3a. Create a second Daily while the stack is healthy
+DAILY2_ID=$(curl -sS -X POST http://localhost:8082/dailies \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Outage recovery walkthrough","difficulty":"HARD","due_date":"2030-01-01T12:00:00Z","time_zone":"UTC"}' \
+  | jq -r '.id')
+
+# 3b. Simulate a broker outage
+docker compose stop rabbitmq
+
+# 3c. Complete the second Daily — HTTP still commits and returns 200 OK; outbox row stays PENDING
+OUTAGE_TRACE_ID=$(openssl rand -hex 16)
+OUTAGE_SPAN_ID=$(openssl rand -hex 8)
+curl -sS -X POST "http://localhost:8082/dailies/$DAILY2_ID/complete" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "traceparent: 00-$OUTAGE_TRACE_ID-$OUTAGE_SPAN_ID-01" | jq .
+echo "Outage trace_id: $OUTAGE_TRACE_ID"
+
+# 3d. Observe rising backlog, age, and publish failures on daily-service /metrics
+sleep 2
+curl -sS http://localhost:8082/metrics | grep '^galaxify_outbox_'
+# Expect:
+#   galaxify_outbox_pending_count{service="daily-service"} 1
+#   galaxify_outbox_oldest_pending_age_seconds{service="daily-service"} > 0
+#   galaxify_outbox_publish_failures_total{event_type="daily.completed",service="daily-service"} >= 1
+
+# 3e. Restore RabbitMQ and let scheduled workers/outbox-relay drain the pending row
+# (or invoke workers/outbox-relay immediately instead of waiting up to 60s)
+docker compose start rabbitmq
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
+  SERVICE_NAME=daily \
+  DATABASE_URL=postgres://postgres:password@localhost:5432/daily_db \
+  RABBITMQ_URL=amqp://guest:guest@localhost:5672/ \
+  ./workers/outbox-relay/bin/outbox-relay
+
+# Confirm daily-service outbox backlog returned to 0 immediately after relay drain
+curl -sS http://localhost:8082/metrics | grep '^galaxify_outbox_'
+# Expect:
+#   galaxify_outbox_pending_count{service="daily-service"} 0
+#   galaxify_outbox_oldest_pending_age_seconds{service="daily-service"} 0
+
+# 3f. Reconnect ship-service to RabbitMQ so its subscriber consumes the durable
+# ship-service.daily.completed queue (amqp091-go does not auto-reconnect on
+# broker restart; restarting ship-service or `make dev` re-establishes the consumer)
+# Once ship-service reconnects, confirm Ship materials increased by +30 (HARD):
+sleep 2
+curl -sS http://localhost:8083/ships/me -H "Authorization: Bearer $TOKEN" | jq .
+```
+
+Open Jaeger at `http://localhost:16686/trace/<OUTAGE_TRACE_ID>` and verify the delayed `outbox-relay` publish (`daily.completed publish`) and `ship-service` consumption (`daily.completed process`) appear under the **original** `OUTAGE_TRACE_ID`.
+
 ---
 
 ## Approved follow-up: Live Player Event Streaming (SSE) (#328)

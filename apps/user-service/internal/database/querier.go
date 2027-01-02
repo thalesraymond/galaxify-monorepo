@@ -12,6 +12,7 @@ import (
 
 type Querier interface {
 	ConsumeEmailVerificationToken(ctx context.Context, id int64) error
+	CountAndOldestPendingOutbox(ctx context.Context) (CountAndOldestPendingOutboxRow, error)
 	DeleteEmailVerificationTokenByID(ctx context.Context, id int64) error
 	DeleteExpiredRefreshTokens(ctx context.Context) error
 	DeleteOldProcessedEvents(ctx context.Context) (int64, error)
