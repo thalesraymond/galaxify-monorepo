@@ -9,6 +9,7 @@ import type { ZodType } from 'zod'
 
 import {
   zCreateDailyRequest,
+  zDailyConsistencyResponse,
   zDailyCreateResponse,
   zDailyDifficultiesResponse,
   zDailyGetResponse,
@@ -145,6 +146,25 @@ export function createMockHandlers(backend: MockBackend): RequestHandler[] {
           backend.listDailyHistory(bearer(request), {
             ...cursorOf(request),
             ...limitOf(request),
+            ...statusOf(request),
+            ...fromOf(request),
+            ...toOf(request),
+            ...dailyIdOf(request),
+          }),
+          200,
+          request,
+          backend,
+        ),
+      ),
+    ),
+    http.get(
+      '/api/daily/dailies/consistency',
+      handle(backend, ({ request }) =>
+        respond(
+          zDailyConsistencyResponse,
+          backend.getDailyConsistency(bearer(request), {
+            ...windowOf(request),
+            ...tzOf(request),
           }),
           200,
           request,
@@ -497,4 +517,19 @@ function offsetOf(request: Request): { offset?: number } {
   const value = new URL(request.url).searchParams.get('offset')
   const parsed = value === null ? undefined : Number.parseInt(value, 10)
   return parsed === undefined || Number.isNaN(parsed) ? {} : { offset: parsed }
+}
+
+function dailyIdOf(request: Request): { daily_id?: string } {
+  const value = new URL(request.url).searchParams.get('daily_id')
+  return value === null ? {} : { daily_id: value }
+}
+
+function windowOf(request: Request): { window?: string } {
+  const value = new URL(request.url).searchParams.get('window')
+  return value === null ? {} : { window: value }
+}
+
+function tzOf(request: Request): { tz?: string } {
+  const value = new URL(request.url).searchParams.get('tz')
+  return value === null ? {} : { tz: value }
 }

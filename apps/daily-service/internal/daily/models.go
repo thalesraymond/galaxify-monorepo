@@ -149,12 +149,78 @@ type ListFilter struct {
 // HistoryQuery bounds one Daily History page. Limit is clamped to
 // [1, MaxHistoryPageSize]; a non-positive Limit selects DefaultHistoryPageSize.
 // Cursor is the opaque continuation token returned as the previous page's
-// NextCursor; an empty Cursor starts at the newest occurrence. Status
-// optionally filters rows to COMPLETED, MISSED, or SKIPPED.
+// NextCursor; an empty Cursor starts at the newest occurrence. Status, From, To,
+// and DailyID optionally narrow results before pagination.
 type HistoryQuery struct {
-	Limit  int
-	Cursor string
-	Status *Status
+	Limit   int
+	Cursor  string
+	Status  *Status
+	From    *time.Time
+	To      *time.Time
+	DailyID *uuid.UUID
+}
+
+// ConsistencyWindow identifies a rolling consistency evaluation window.
+type ConsistencyWindow string
+
+const (
+	ConsistencyWindow7d  ConsistencyWindow = "7d"
+	ConsistencyWindow30d ConsistencyWindow = "30d"
+
+	// MaxPerDailyConsistencyItems caps the per_daily breakdown to keep payloads bounded.
+	MaxPerDailyConsistencyItems = 50
+)
+
+// IsValidConsistencyWindow checks whether w is a supported consistency window.
+func IsValidConsistencyWindow(w ConsistencyWindow) bool {
+	return w == ConsistencyWindow7d || w == ConsistencyWindow30d
+}
+
+// Days returns the number of contiguous local calendar days in the window.
+func (w ConsistencyWindow) Days() int {
+	if w == ConsistencyWindow7d {
+		return 7
+	}
+	return 30
+}
+
+// ConsistencyQuery specifies the reporting window and IANA time zone for a
+// read-time consistency summary.
+type ConsistencyQuery struct {
+	Window   ConsistencyWindow
+	TimeZone string
+}
+
+// ConsistencyDayPoint holds the daily outcome counts for one local calendar date.
+type ConsistencyDayPoint struct {
+	Date           string
+	CompletedCount int
+	MissedCount    int
+	SkippedCount   int
+}
+
+// PerDailyConsistency holds the consistency breakdown for one active or deleted Daily.
+type PerDailyConsistency struct {
+	DailyID         uuid.UUID
+	Title           string
+	IsDeleted       bool
+	CompletedCount  int
+	MissedCount     int
+	SkippedCount    int
+	ConsistencyRate *float64
+}
+
+// ConsistencySummary holds the read-time rolling consistency aggregates for a Player.
+type ConsistencySummary struct {
+	Window            ConsistencyWindow
+	TimeZone          string
+	CompletedCount    int
+	MissedCount       int
+	SkippedCount      int
+	ConsistencyRate   *float64
+	DailySeries       []ConsistencyDayPoint
+	PerDaily          []PerDailyConsistency
+	PerDailyTruncated bool
 }
 
 // HistoryPage is one stable descending page of a user's Daily History. Items

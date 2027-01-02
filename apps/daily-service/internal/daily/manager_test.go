@@ -88,9 +88,11 @@ type mockStore struct {
 	markDailyComplete     func(ctx context.Context, arg database.MarkDailyCompleteParams) (database.Daily, error)
 	getDifficultyReward   func(ctx context.Context, difficulty string) (database.DifficultyReward, error)
 	listDifficultyRewards func(ctx context.Context) ([]database.DifficultyReward, error)
-	createDailyHistory    func(ctx context.Context, arg database.CreateDailyHistoryParams) error
-	listDailyHistory      func(ctx context.Context, arg database.ListDailyHistoryParams) ([]database.DailyHistory, error)
-	insertOutbox          func(ctx context.Context, arg database.InsertOutboxParams) error
+	createDailyHistory        func(ctx context.Context, arg database.CreateDailyHistoryParams) error
+	listDailyHistory          func(ctx context.Context, arg database.ListDailyHistoryParams) ([]database.DailyHistory, error)
+	getDailyConsistencySeries func(ctx context.Context, arg database.GetDailyConsistencySeriesParams) ([]database.GetDailyConsistencySeriesRow, error)
+	getPerDailyConsistency    func(ctx context.Context, arg database.GetPerDailyConsistencyParams) ([]database.GetPerDailyConsistencyRow, error)
+	insertOutbox              func(ctx context.Context, arg database.InsertOutboxParams) error
 	userCacheExists       func(ctx context.Context, id pgtype.UUID) (bool, error)
 	lockUserCache         func(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
 	getActiveSafeOrbit    func(ctx context.Context, arg database.GetActiveSafeOrbitParams) (database.SafeOrbitInterval, error)
@@ -173,6 +175,20 @@ func (m *mockStore) ListDailyHistory(ctx context.Context, arg database.ListDaily
 		return m.listDailyHistory(ctx, arg)
 	}
 	return nil, errors.New("unexpected ListDailyHistory")
+}
+
+func (m *mockStore) GetDailyConsistencySeries(ctx context.Context, arg database.GetDailyConsistencySeriesParams) ([]database.GetDailyConsistencySeriesRow, error) {
+	if m.getDailyConsistencySeries != nil {
+		return m.getDailyConsistencySeries(ctx, arg)
+	}
+	return nil, errors.New("unexpected GetDailyConsistencySeries")
+}
+
+func (m *mockStore) GetPerDailyConsistency(ctx context.Context, arg database.GetPerDailyConsistencyParams) ([]database.GetPerDailyConsistencyRow, error) {
+	if m.getPerDailyConsistency != nil {
+		return m.getPerDailyConsistency(ctx, arg)
+	}
+	return nil, errors.New("unexpected GetPerDailyConsistency")
 }
 
 func (m *mockStore) InsertOutbox(ctx context.Context, arg database.InsertOutboxParams) error {

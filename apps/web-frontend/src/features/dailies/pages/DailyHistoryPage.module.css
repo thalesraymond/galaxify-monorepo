@@ -1,6 +1,71 @@
 .page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-6);
+  min-width: 0;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.statusGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.filterActive {
+  border-color: var(--color-control);
+  background: var(--color-raised);
+  color: var(--color-ink);
+}
+
+.dateRange {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.dateField {
+  flex: 1 1 160px;
+  max-width: 220px;
+  min-width: 0;
+}
+
+.dailyFilterChip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-notice);
+  background: var(--color-surface);
+  font-size: 0.875rem;
+}
+
+.rangeError {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.preparing {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+}
+
+.preparing h3,
+.preparing p {
+  margin: 0;
 }
 
 .listSurface {
@@ -116,6 +181,10 @@
 
 .damage {
   color: var(--color-danger);
+}
+
+.neutral {
+  color: var(--color-muted);
 }
 
 .description {

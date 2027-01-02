@@ -23,7 +23,14 @@ type Querier interface {
 	ExitSafeOrbit(ctx context.Context, arg ExitSafeOrbitParams) (SafeOrbitInterval, error)
 	GetActiveSafeOrbit(ctx context.Context, arg GetActiveSafeOrbitParams) (SafeOrbitInterval, error)
 	GetDaily(ctx context.Context, arg GetDailyParams) (Daily, error)
+	// Aggregates resolved and paused Daily outcomes per local calendar day in the
+	// caller's reporting IANA time zone over the half-open [from_ts, to_ts) window.
+	GetDailyConsistencySeries(ctx context.Context, arg GetDailyConsistencySeriesParams) ([]GetDailyConsistencySeriesRow, error)
 	GetDifficultyReward(ctx context.Context, difficulty string) (DifficultyReward, error)
+	// Aggregates outcomes per Daily inside the [from_ts, to_ts) window, resolving
+	// the current title from dailies when active or the latest archived title when
+	// deleted. Results are deterministically ordered and bounded by max_items.
+	GetPerDailyConsistency(ctx context.Context, arg GetPerDailyConsistencyParams) ([]GetPerDailyConsistencyRow, error)
 	GetTestTable(ctx context.Context, id int64) (TestTable, error)
 	InsertOutbox(ctx context.Context, arg InsertOutboxParams) error
 	InsertProcessedEvent(ctx context.Context, eventID pgtype.UUID) (int64, error)

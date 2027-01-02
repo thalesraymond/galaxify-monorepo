@@ -40,6 +40,8 @@ type Store interface {
 	ListDifficultyRewards(ctx context.Context) ([]database.DifficultyReward, error)
 	CreateDailyHistory(ctx context.Context, arg database.CreateDailyHistoryParams) error
 	ListDailyHistory(ctx context.Context, arg database.ListDailyHistoryParams) ([]database.DailyHistory, error)
+	GetDailyConsistencySeries(ctx context.Context, arg database.GetDailyConsistencySeriesParams) ([]database.GetDailyConsistencySeriesRow, error)
+	GetPerDailyConsistency(ctx context.Context, arg database.GetPerDailyConsistencyParams) ([]database.GetPerDailyConsistencyRow, error)
 	InsertOutbox(ctx context.Context, arg database.InsertOutboxParams) error
 	UserCacheExists(ctx context.Context, id pgtype.UUID) (bool, error)
 	LockUserCache(ctx context.Context, id pgtype.UUID) (pgtype.UUID, error)
@@ -54,6 +56,7 @@ type Manager interface {
 	Get(ctx context.Context, userID, id uuid.UUID) (Daily, error)
 	List(ctx context.Context, userID uuid.UUID, filter ListFilter) ([]Daily, error)
 	ListHistory(ctx context.Context, userID uuid.UUID, query HistoryQuery) (HistoryPage, error)
+	Consistency(ctx context.Context, userID uuid.UUID, query ConsistencyQuery) (ConsistencySummary, error)
 	Update(ctx context.Context, userID, id uuid.UUID, input UpdateInput) (Daily, error)
 	Delete(ctx context.Context, userID, id uuid.UUID) error
 	Complete(ctx context.Context, userID, id uuid.UUID) (Completion, error)
@@ -234,6 +237,18 @@ func (m *DailyManager) ListHistory(ctx context.Context, userID uuid.UUID, query 
 			return HistoryPage{}, ErrInvalidHistoryStatus
 		}
 		params.Status = pgtype.Text{String: string(*query.Status), Valid: true}
+	}
+	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
+		return HistoryPage{}, ErrInvalidDateRange
+	}
+	if query.From != nil {
+		params.From = pgtype.Timestamptz{Time: *query.From, Valid: true}
+	}
+	if query.To != nil {
+		params.To = pgtype.Timestamptz{Time: *query.To, Valid: true}
+	}
+	if query.DailyID != nil {
+		params.DailyID = pgtype.UUID{Bytes: *query.DailyID, Valid: true}
 	}
 	if query.Cursor != "" {
 		cursor, err := m.cursorCodec.decode(query.Cursor)

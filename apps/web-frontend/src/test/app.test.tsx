@@ -14,6 +14,7 @@ const shellRoutes = [
   { path: '/dashboard', heading: 'Dashboard' },
   { path: '/dailies', heading: 'Dailies' },
   { path: '/dailies/new', heading: 'Create a Daily' },
+  { path: '/dailies/insights', heading: 'Daily insights' },
   { path: '/dailies/history', heading: 'Daily history' },
   { path: '/dailies/daily-123/edit', heading: 'Edit a Daily' },
   { path: '/ship', heading: 'Ship' },

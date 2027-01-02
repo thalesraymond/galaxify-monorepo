@@ -40,6 +40,10 @@ CREATE TABLE daily_history (
     archived_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Mirrors apps/daily-service/sql/schema/008_daily_history_consistency_idx.sql.
+CREATE INDEX daily_history_user_due_idx
+    ON daily_history (user_id, due_date DESC, archived_at DESC, id DESC);
+
 -- Mirrors apps/daily-service/sql/schema/007_safe_orbit.sql.
 CREATE TABLE safe_orbit_intervals (
     id         UUID        PRIMARY KEY DEFAULT gen_random_uuid(),

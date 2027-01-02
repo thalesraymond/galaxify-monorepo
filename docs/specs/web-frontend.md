@@ -42,7 +42,8 @@ fields are out of scope.
 | `/dailies` | Current recurring Dailies and date/status controls. |
 | `/dailies/new` | Dedicated Daily creation page. |
 | `/dailies/:dailyId/edit` | Dedicated Daily editing page. |
-| `/dailies/history` | Archived Daily outcomes. |
+| `/dailies/insights` | Rolling consistency summaries, accessible chart, and tabular breakdown. |
+| `/dailies/history` | Filterable archived Daily outcomes. |
 | `/ship` | Singleton Ship status and repair. |
 | `/expeditions` | Launch eligibility or current Expedition. |
 | `/expeditions/history` | Past Expeditions. |
@@ -51,8 +52,8 @@ fields are out of scope.
 | `*` | Contextual not-found state in the appropriate shell. |
 
 Primary navigation is always Dashboard, Dailies, Ship, Expeditions. Profile and
-Logout are secondary account-menu actions. Dailies owns Current/History local
-navigation; Expeditions owns Overview/History local navigation. There is no
+Logout are secondary account-menu actions. Dailies owns Current/Insights/History
+local navigation; Expeditions owns Overview/History local navigation. There is no
 read-only Daily detail route and no Ship history route.
 
 Unknown or inaccessible Daily edit IDs and Expedition detail IDs render a
@@ -336,13 +337,30 @@ history stays unchanged.
 Delete confirmation names the Daily and explains that recurrence is removed
 while history remains. Failure preserves the row and restores sensible focus.
 
-### 5.4 Daily History
+### 5.4 Daily History and Insights
 
-Use stable descending cursor pagination and explicit Load more. Group outcomes
-by occurrence date in the Daily's preserved timezone. Show title, Completed or
-Missed, difficulty, due time, completion/miss time, and typed effects. Description
-is collapsed behind a labelled disclosure. Continuation failure leaves loaded
-groups visible and makes Retry local.
+**`/dailies/history`** uses stable descending cursor pagination and explicit
+Load more, with URL-backed bounded filters for `status` (`COMPLETED`, `MISSED`,
+`SKIPPED`), local date range (`from`/`to` converted to RFC3339 instants), and
+`daily_id` drilldowns. Changing any filter resets cursor continuation to the
+first page. Group outcomes by occurrence date in the Daily's preserved timezone.
+Show title, Completed, Missed, or Skipped (Safe Orbit), difficulty, due time,
+completion/miss time where applicable, and typed effects. Description is
+collapsed behind a labelled disclosure. Handle `DAILY_PLAYER_NOT_READY` as
+`Preparing…` and keep loaded groups visible with local Retry on continuation
+failure.
+
+**`/dailies/insights`** displays read-time rolling consistency summaries
+(`GET /dailies/consistency`) using the browser-detected IANA time zone with a
+`7d` / `30d` window toggle. It provides an accessible SVG visualization
+(`role="img"` with a concise summary `aria-label`, never relying on color alone)
+paired with an equivalent semantic `<table>` (`Date`, `Completed`, `Missed`,
+`Skipped`, `Consistency`), plus a bounded per-Daily breakdown (highlighting
+deleted Dailies, noting truncation when `per_daily_truncated` is true, and
+linking each Daily to `/dailies/history?daily_id=...`). Loading uses
+route-shaped skeletons, `DAILY_PLAYER_NOT_READY` renders `Preparing…`, zero
+resolved outcomes (`completed + missed == 0`) render supportive copy without a
+misleading `0%` badge, and errors offer Retry.
 
 ### 5.5 Ship
 
