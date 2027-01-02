@@ -13,11 +13,17 @@ const shellViewports = [
 const stateViewports = [shellViewports[0], shellViewports[1], shellViewports[3]] as const
 
 test.describe('shell visual baselines', () => {
+  test.use({ timezoneId: 'UTC' })
+
   for (const viewport of shellViewports) {
     test(`dashboard shell at ${viewport.name} (${viewport.width}x${viewport.height})`, async ({
       page,
     }) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height })
+      // Match the date the committed dashboard-shell baselines were captured so
+      // date copy ("November 14, 2026" / "Updated 303 days ago") and wrapping
+      // stay deterministic across calendar rollovers.
+      await page.clock.setFixedTime(new Date('2026-11-14T12:00:00Z'))
       await seedAuthenticated(page)
       await page.goto('/dashboard')
       await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible()
