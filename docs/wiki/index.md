@@ -38,6 +38,17 @@ This wiki complements, and does not replace, [`docs/adr/`](../adr/) and
   `x-replayed-at`/`x-replay-id` stamping, ack-after-confirmed-republish,
   30-day (`720h`) retention guard, malformed skip/purge controls, and
   allowlist-based PII redaction.
+- [Asynchronous contract validation (#337)](../specs/cross-cutting.md) —
+  On 2026-12-22, #337 added embedded Draft 2020-12 JSON Schemas
+  (`pkg/events/schemas/`, `additionalProperties: false`, compiled via
+  `github.com/santhosh-tekuri/jsonschema/v6` with format assertions) for
+  `envelope.v1`, all 7 Phase 1 events (`ship.status_updated` v1 legacy & v2),
+  and the landed `expedition.funding_*` v1 contracts (#335), plus opt-in
+  `WithSchemaValidation(DefaultSchemaValidator())` wired on all production
+  consumers (`daily-service`, `ship-service`, `expedition-service`).
+  Envelope/payload version mismatches, `env.EventType != routingKey`, and
+  schema violations fail closed as `NonRetryable` -> `galaxify.dead_letters`
+  on attempt 1.
 - [Overlapping signing-key rotation (ADR-0020)](../adr/0020-overlapping-signing-key-rotation.md) —
   On 2026-12-21, #339 added the `//go:build integration` cross-service test
   suite in `apps/user-service/internal/handler/rotation_integration_test.go`

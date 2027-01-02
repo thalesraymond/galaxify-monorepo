@@ -39,6 +39,13 @@ func NewIdempotentHandler[T any](
 	o := applyOptions(opts)
 
 	return func(ctx context.Context, eventType string, payload []byte) error {
+		if o.schemaValidator != nil {
+			if err := o.schemaValidator.ValidateEnvelope(eventType, payload); err != nil {
+				o.logger.Error("event failed schema validation", "event_id", extractEventID(payload), "event_type", eventType, "error", err)
+				return NonRetryable(fmt.Errorf("schema validation: %w", err))
+			}
+		}
+
 		var env Envelope
 		if err := json.Unmarshal(payload, &env); err != nil {
 			o.logger.Error("failed to unmarshal envelope", "event_type", eventType, "error", err)

@@ -159,9 +159,12 @@ func (f *fakeSubscriberChannel) Cancel(consumer string, noWait bool) error {
 		return f.cancelErr
 	}
 	f.mu.Lock()
+	firstCancel := !f.cancelled
 	f.cancelled = true
 	f.mu.Unlock()
-	close(f.deliveries)
+	if firstCancel {
+		close(f.deliveries)
+	}
 	return nil
 }
 

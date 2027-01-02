@@ -113,10 +113,11 @@ This plugs directly into `subscriber.On(eventType, handler)` with zero changes r
 
 ### Detailed Lifecycle Steps:
 1. **Pre-Transaction Fast Path**:
+   - If configured via `events.WithSchemaValidation(validator)` (wired on all production consumers in `daily-service`, `ship-service`, and `expedition-service` with `events.DefaultSchemaValidator()`), validate the raw bytes against `envelope.v1.json` (`additionalProperties: false`, Draft 2020-12 via `santhosh-tekuri/jsonschema/v6`), verify `env.EventType == eventType`, and validate `env.Payload` against `<event_type>.v<payload.version>.json` (strict integer version parsing; legacy `ship.status_updated` v1 remains valid so its handler can ack-no-op per ADR-0015).
    - Deserialize `events.Envelope` from `payload []byte`.
    - Parse `env.EventId` into `pgtype.UUID`.
    - Deserialize typed payload `T` from `env.Payload`.
-   - *Failure Mode*: If either JSON deserialization or UUID parsing fails, log a descriptive error and return `NonRetryable(...)`. `Subscriber` rejects the message with `requeue=false`, routing it directly to `galaxify.dlx` without consuming retry budget (ADR-0009, ADR-0018).
+   - *Failure Mode*: If schema validation, envelope/routing-key alignment, JSON deserialization, or UUID parsing fails, log a descriptive error and return `NonRetryable(...)`. `Subscriber` rejects the message with `requeue=false`, routing it directly to `galaxify.dlx` without consuming retry budget (ADR-0009, ADR-0018).
 2. **Transaction Acquisition**:
    - Acquire a new transaction: `tx, err := pool.Begin(ctx)`. Defers `tx.Rollback(ctx)`. Failure is wrapped with `Retryable(...)` (unless `ErrNonRetryable` or `22xxx`/`23xxx` `PgError`).
 3. **Idempotency Deduplication**:
