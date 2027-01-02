@@ -522,10 +522,10 @@ describe('mock backend and strict MSW handlers', () => {
       expect(created.resolve_at).toBeNull()
 
       // Ship is not debited while FUNDING_PENDING.
-      const shipBefore = await fetch(`${BASE}/api/ship/ships/me`, auth(session.access_token))
-      expect(
-        ((await readJson(shipBefore)) as { materials_balance: number }).materials_balance,
-      ).toBe(250)
+      const shipBefore = (await readJson(
+        await fetch(`${BASE}/api/ship/ships/me`, auth(session.access_token)),
+      )) as { materials_balance: number; updated_at: string }
+      expect(shipBefore.materials_balance).toBe(250)
 
       scheduler.advance(2_000)
       const current = await fetch(
@@ -542,10 +542,11 @@ describe('mock backend and strict MSW handlers', () => {
       expect(confirmed.status).toBe('IN_FLIGHT')
       expect(confirmed.resolve_at).not.toBeNull()
 
-      const shipAfter = await fetch(`${BASE}/api/ship/ships/me`, auth(session.access_token))
-      expect(((await readJson(shipAfter)) as { materials_balance: number }).materials_balance).toBe(
-        210,
-      )
+      const shipAfter = (await readJson(
+        await fetch(`${BASE}/api/ship/ships/me`, auth(session.access_token)),
+      )) as { materials_balance: number; updated_at: string }
+      expect(shipAfter.materials_balance).toBe(210)
+      expect(Date.parse(shipAfter.updated_at)).toBeGreaterThan(Date.parse(shipBefore.updated_at))
     })
   })
 

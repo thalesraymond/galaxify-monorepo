@@ -1,20 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 
 import { getShip, shipQueryKey } from '@/features/ship'
 import { useApiTransport } from '@/shared/api/TransportContext'
-import { useDownstreamSession } from '@/shared/reconciliation'
 import { Skeleton, UnavailableState } from '@/shared/ui'
 
 import type { Expedition } from '../api/expeditionApi'
 import { useCurrentExpedition, type CurrentExpedition } from '../api/useCurrentExpedition'
 import {
-  completeExternalFundingApproval,
   dismissRejectedFunding,
   findRejectedFundingExpedition,
-  getExpeditionFundingExpectations,
-  resolveExternalFundingDisappearance,
   useExpeditionFundingExpectations,
 } from '../lib/expeditionFundingObservation'
 import { PendingExpeditionRewards } from './ExpeditionRewardSync'
@@ -34,8 +30,6 @@ import styles from './overview.module.css'
  */
 export function ExpeditionOverview() {
   const transport = useApiTransport()
-  const queryClient = useQueryClient()
-  const session = useDownstreamSession()
   const currentQuery = useCurrentExpedition('live-overview')
   const fundingExpectations = useExpeditionFundingExpectations()
   const shipQuery = useQuery({
@@ -49,7 +43,6 @@ export function ExpeditionOverview() {
   // mounted means the Expedition resolved in this page session: keep the
   // last-known in-flight record so the result is shown (and celebrated) once.
   const [resolved, setResolved] = useState<Expedition | undefined>(undefined)
-  const [externalRejected, setExternalRejected] = useState<Expedition | undefined>(undefined)
   const prevCurrentRef = useRef<CurrentExpedition | undefined>(undefined)
 
   useEffect(() => {
@@ -62,42 +55,10 @@ export function ExpeditionOverview() {
       data?.kind === 'none'
     ) {
       setResolved(prev.expedition)
-    } else if (
-      prev?.kind === 'current' &&
-      prev.expedition.status === 'FUNDING_PENDING' &&
-      data?.kind === 'current' &&
-      data.expedition.status === 'IN_FLIGHT'
-    ) {
-      completeExternalFundingApproval(data.expedition, queryClient, transport)
-      setExternalRejected(undefined)
-    } else if (
-      prev?.kind === 'current' &&
-      prev.expedition.status === 'FUNDING_PENDING' &&
-      data?.kind === 'none'
-    ) {
-      const trackedId = prev.expedition.id
-      const existing = getExpeditionFundingExpectations().get(trackedId)
-      if (existing?.outcome === undefined) {
-        void resolveExternalFundingDisappearance(trackedId, queryClient, transport, session).then(
-          (detail) => {
-            if (!session.isCurrent() || detail === undefined) {
-              return
-            }
-            if (detail.status === 'FUNDING_REJECTED') {
-              setExternalRejected(detail)
-            } else if (detail.status === 'RESOLVED' || detail.status === 'FAILED') {
-              setResolved(detail)
-            }
-          },
-        )
-      } else if (existing.outcome.kind === 'resolved') {
-        setResolved(existing.outcome.expedition)
-      }
     } else if (data?.kind === 'current') {
       setResolved(undefined)
-      setExternalRejected(undefined)
     }
-  }, [currentQuery.data, queryClient, transport, session])
+  }, [currentQuery.data])
 
   const currentStale = currentQuery.isRefetchError
 
@@ -180,14 +141,7 @@ export function ExpeditionOverview() {
     )
   }
 
-  const rejectedFromSession = findRejectedFundingExpedition(fundingExpectations)
-  const rejected = rejectedFromSession ?? externalRejected
-  const dismissRejected = () => {
-    if (rejectedFromSession !== undefined) {
-      dismissRejectedFunding(rejectedFromSession.id)
-    }
-    setExternalRejected(undefined)
-  }
+  const rejected = findRejectedFundingExpedition(fundingExpectations)
 
   // No Expedition is current.
   return (
@@ -203,7 +157,9 @@ export function ExpeditionOverview() {
         <FundingRejectedPanel
           expedition={rejected}
           variant="overview"
-          onDismiss={dismissRejected}
+          onDismiss={() => {
+            dismissRejectedFunding(rejected.id)
+          }}
         />
       ) : null}
       {resolved !== undefined ? <ResultPanel expeditionId={resolved.id} celebrate /> : null}

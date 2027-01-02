@@ -559,6 +559,24 @@ export class DownstreamReconciliation {
     this.pump(entry)
   }
 
+  /**
+   * Externally settles an observation (for example when another query read
+   * already confirmed the downstream transition), cancelling pending work,
+   * optionally updating scoped metadata, and retaining scoped entries.
+   */
+  public complete(key: string, meta?: unknown): void {
+    const entry = this.entries.get(key)
+    if (entry === undefined) {
+      return
+    }
+    this.cancelWork(entry)
+    entry.round += 1
+    if (meta !== undefined) {
+      entry.meta = meta
+    }
+    this.completeEntry(entry)
+  }
+
   /** Retires an observation and removes any balance-gate hold for its key. */
   public retire(key: string): void {
     const entry = this.entries.get(key)

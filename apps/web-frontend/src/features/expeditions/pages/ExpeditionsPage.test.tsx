@@ -1287,6 +1287,39 @@ describe('Expeditions overview — funding lifecycle', () => {
     expect(launchCalls).toBe(1)
   })
 
+  it('invalidates cached Expedition history and seeds detail when launching into FUNDING_PENDING', async () => {
+    server.reset('funding_delayed')
+    await seedAuthenticatedSession()
+    await renderOverviewFake()
+
+    // Populate the history query cache before launching.
+    fireEvent.click(screen.getByRole('link', { name: 'History' }))
+    await advanceUntil(
+      () => screen.queryByRole('heading', { level: 1, name: 'Expedition history' }) !== null,
+      'initial history page',
+    )
+    expect(screen.queryByText('Funding pending')).not.toBeInTheDocument()
+
+    // Launch into FUNDING_PENDING on Overview.
+    fireEvent.click(screen.getByRole('link', { name: 'Overview' }))
+    await advanceUntil(() => screen.queryByText('You have 250 materials') !== null, 'balance')
+    changeInvestment('40')
+    await advanceUntil(() => screen.queryByText('Ready to launch.') !== null, 'quote')
+    fireEvent.click(screen.getByRole('button', { name: 'Launch Expedition' }))
+    await advanceUntil(
+      () => screen.queryByRole('heading', { name: 'Expedition funding pending' }) !== null,
+      'funding pending panel',
+    )
+
+    // Navigating immediately to History must show the newly launched FUNDING_PENDING row.
+    fireEvent.click(screen.getByRole('link', { name: 'View history' }))
+    await advanceUntil(
+      () => screen.queryByRole('link', { name: /Funding pending/ }) !== null,
+      'refreshed history with funding pending row',
+    )
+    expect(screen.getByRole('link', { name: /Funding pending/ })).toBeInTheDocument()
+  })
+
   it('cancels pending funding polls and clears funding state on logout', async () => {
     let currentCalls = 0
     server.reset('funding_pending')

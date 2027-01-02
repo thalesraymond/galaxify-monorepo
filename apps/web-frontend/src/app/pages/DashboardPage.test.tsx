@@ -6,6 +6,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { SESSION_REFRESH_STORAGE_KEY } from '@/features/auth'
 import {
+  createFundingPendingExpedition,
+  createFundingRejectedExpedition,
   createMockTestServer,
   createResolvedExpedition,
   FIXED_DAILY_IDS,
@@ -15,6 +17,7 @@ import {
   type MockScenarioName,
   onUnhandledMockRequest,
 } from '@/mocks'
+import { clearDownstreamObservations } from '@/shared/reconciliation'
 import { renderAppAt } from '@/test/renderApp'
 import { advanceFake, enableFakeTimers, waitForUi } from '@/test/fakeTimers'
 
@@ -30,6 +33,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  clearDownstreamObservations()
   server.server.resetHandlers()
   server.reset()
   vi.useRealTimers()
@@ -300,6 +304,57 @@ describe('Dashboard page', () => {
     )
     expect(within(panel).queryByText(/Time remaining:/)).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Launch an Expedition' })).not.toBeInTheDocument()
+  })
+
+  it('surfaces a Funding rejected notice and refreshes Ship on an external 404 refetch from Dashboard', async () => {
+    const pending = createFundingPendingExpedition()
+    const rejected = createFundingRejectedExpedition(pending.id)
+    let currentCalls = 0
+    let shipCalls = 0
+    await renderDashboard('established-player', () => {
+      server.server.use(
+        http.get('/api/ship/ships/me', () => {
+          shipCalls += 1
+        }),
+        http.get('/api/expedition/expeditions/current', () => {
+          currentCalls += 1
+          if (currentCalls === 1) {
+            return HttpResponse.json(pending, { status: 200 })
+          }
+          if (currentCalls === 2) {
+            return HttpResponse.json(
+              { error: { code: 'INTERNAL_ERROR', message: 'Refresh failed.' } },
+              { status: 500 },
+            )
+          }
+          return HttpResponse.json(
+            { error: { code: 'EXPEDITION_NOT_FOUND', message: 'No active Expedition.' } },
+            { status: 404 },
+          )
+        }),
+        http.get(`/api/expedition/expeditions/${pending.id}`, () =>
+          HttpResponse.json(rejected, { status: 200 }),
+        ),
+      )
+    })
+
+    await screen.findByRole('region', { name: 'Expedition funding pending' })
+    const shipCallsBeforeTransition = shipCalls
+    // Repairing the Ship triggers an invalidation of `['expeditions']`, causing
+    // call #2 to fail (showing StaleNotice), and Retry triggers external call #3 (404).
+    fireEvent.click(await screen.findByRole('button', { name: 'Repair Ship' }))
+    await screen.findByText('Could not refresh. Showing the last confirmed state.')
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    expect(await screen.findByText('Funding rejected')).toBeInTheDocument()
+    expect(
+      screen.getByText(/Your last Expedition funding request was rejected/),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'View Expedition detail' })).toHaveAttribute(
+      'href',
+      `/expeditions/${pending.id}`,
+    )
+    expect(shipCalls).toBeGreaterThan(shipCallsBeforeTransition)
   })
 
   it('links a resolved Expedition to its detail and keeps a stale notice on refresh failure', async () => {

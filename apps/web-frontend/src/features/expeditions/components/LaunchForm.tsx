@@ -18,6 +18,8 @@ import {
 } from '@/shared/ui'
 
 import {
+  expeditionDetailQueryKeyFor,
+  expeditionHistoryQueryKey,
   expeditionQuoteQueryKeyFor,
   getExpeditionQuote,
   launchExpedition,
@@ -120,6 +122,8 @@ export function LaunchForm({ balance }: { balance: number | undefined }) {
         clearRejectedFundingNotices()
         registerExpeditionFunding(expedition, context.baseline, queryClient, transport)
         queryClient.setQueryData(currentExpeditionQueryKey, { kind: 'current', expedition })
+        queryClient.setQueryData(expeditionDetailQueryKeyFor(expedition.id), expedition)
+        void queryClient.invalidateQueries({ queryKey: expeditionHistoryQueryKey })
         return
       }
       registerLaunchDeduction(expedition, context.baseline, queryClient, transport)

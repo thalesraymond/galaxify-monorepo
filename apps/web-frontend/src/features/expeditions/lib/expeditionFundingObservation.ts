@@ -6,6 +6,7 @@ import { shipQueryKey } from '@/features/ship'
 import { useApiTransport } from '@/shared/api/TransportContext'
 import {
   downstreamReconciliation,
+  onClearDownstreamObservations,
   registerDownstreamObservation,
   useDownstreamExpectations,
   useDownstreamObservation,
@@ -128,6 +129,9 @@ async function readFundingStatus(
     }
     if (current.expedition.status === 'FUNDING_PENDING') {
       return { kind: 'pending', current }
+    }
+    if (current.expedition.status === 'FUNDING_REJECTED') {
+      return { kind: 'rejected', expedition: current.expedition }
     }
     if (current.expedition.status === 'IN_FLIGHT') {
       return { kind: 'approved', current, expedition: current.expedition }
@@ -253,6 +257,25 @@ export function registerExpeditionFunding(
   })
 }
 
+const externalResolutionInFlight = new Set<string>()
+onClearDownstreamObservations(() => {
+  externalResolutionInFlight.clear()
+})
+
+function settleFundingMeta(
+  expeditionId: string,
+  preLaunchShipBalance: number | undefined,
+  outcome: FundingOutcome,
+): void {
+  const key = expeditionFundingKey(expeditionId)
+  const nextMeta: FundingMeta = {
+    expeditionId,
+    preLaunchShipBalance,
+    outcome,
+  }
+  downstreamReconciliation.complete(key, nextMeta)
+}
+
 /**
  * Reconciles an external `FUNDING_PENDING -> IN_FLIGHT` transition observed
  * outside the funding poll (e.g. a manual or focus-triggered query refetch).
@@ -267,13 +290,15 @@ export function completeExternalFundingApproval(
     return
   }
   const preLaunchShipBalance = existing?.preLaunchShipBalance
-  downstreamReconciliation.retire(expeditionFundingKey(expedition.id))
+  settleFundingMeta(expedition.id, preLaunchShipBalance, { kind: 'approved', expedition })
   applyApprovedSideEffects(expedition, preLaunchShipBalance, queryClient, transport)
 }
 
 /**
  * Resolves an external `FUNDING_PENDING -> none` transition observed outside
- * the funding poll by inspecting `GET /expeditions/{id}` once.
+ * the funding poll by inspecting `GET /expeditions/{id}` once, recording the
+ * settled outcome in the shared funding session store so both Overview and
+ * Dashboard surfaces react consistently.
  */
 export async function resolveExternalFundingDisappearance(
   expeditionId: string,
@@ -287,14 +312,22 @@ export async function resolveExternalFundingDisappearance(
       ? existing.outcome.expedition
       : undefined
   }
+  if (externalResolutionInFlight.has(expeditionId)) {
+    return undefined
+  }
+  externalResolutionInFlight.add(expeditionId)
   try {
     const detail = await getExpeditionById(transport, expeditionId)
     if (!session.isCurrent()) {
       return undefined
     }
+    const preLaunchShipBalance = existing?.preLaunchShipBalance
     if (detail.status === 'FUNDING_REJECTED') {
-      downstreamReconciliation.retire(expeditionFundingKey(expeditionId))
       applyRejectedSideEffects(detail, queryClient)
+      settleFundingMeta(expeditionId, preLaunchShipBalance, {
+        kind: 'rejected',
+        expedition: detail,
+      })
       return detail
     }
     if (detail.status === 'IN_FLIGHT') {
@@ -303,15 +336,20 @@ export async function resolveExternalFundingDisappearance(
       return detail
     }
     if (detail.status === 'RESOLVED' || detail.status === 'FAILED') {
-      downstreamReconciliation.retire(expeditionFundingKey(expeditionId))
       queryClient.setQueryData(expeditionDetailQueryKeyFor(expeditionId), detail)
       void queryClient.invalidateQueries({ queryKey: expeditionHistoryQueryKey })
       void queryClient.invalidateQueries({ queryKey: shipQueryKey })
+      settleFundingMeta(expeditionId, preLaunchShipBalance, {
+        kind: 'resolved',
+        expedition: detail,
+      })
       return detail
     }
     return undefined
   } catch {
     return undefined
+  } finally {
+    externalResolutionInFlight.delete(expeditionId)
   }
 }
 

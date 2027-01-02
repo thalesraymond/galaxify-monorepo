@@ -994,16 +994,6 @@ export class MockBackend {
     ship.updated_at = new Date(this.scheduler.now()).toISOString()
   }
 
-  /**
-   * Resolves an in-flight current Expedition deterministically once the clock
-   * passes its `resolve_at`: the outcome follows `success_chance` without
-   * randomness (at least 50% succeeds, otherwise it fails), success pays
-   * `SUCCESS_REWARD_MULTIPLIER` × the investment (matching
-   * `createResolvedExpedition`), and failure pays zero (matching the real
-   * worker). The current pointer is cleared so `GET /expeditions/current`
-   * becomes a typed `none`; the Ship reward lands through the configured
-   * propagation window via `mutations.expeditionResolvedAt`/`expeditionReward`.
-   */
   private materializePendingFunding(ship: Ship, window: number): void {
     const { mutations } = this.state
     if (
@@ -1041,6 +1031,7 @@ export class MockBackend {
     }
     // Authoritative Ship debit + IN_FLIGHT transition anchored at confirmation time (ADR-0017).
     ship.materials_balance -= materials
+    ship.updated_at = new Date(this.scheduler.now()).toISOString()
     const { successChance } = computeExpeditionFormulas(materials, ship.hull_health)
     expedition.status = 'IN_FLIGHT'
     expedition.success_chance = successChance
@@ -1048,6 +1039,16 @@ export class MockBackend {
     this.persist()
   }
 
+  /**
+   * Resolves an in-flight current Expedition deterministically once the clock
+   * passes its `resolve_at`: the outcome follows `success_chance` without
+   * randomness (at least 50% succeeds, otherwise it fails), success pays
+   * `SUCCESS_REWARD_MULTIPLIER` × the investment (matching
+   * `createResolvedExpedition`), and failure pays zero (matching the real
+   * worker). The current pointer is cleared so `GET /expeditions/current`
+   * becomes a typed `none`; the Ship reward lands through the configured
+   * propagation window via `mutations.expeditionResolvedAt`/`expeditionReward`.
+   */
   private resolveCurrentExpeditionIfDue(): void {
     const current = this.findCurrentExpedition()
     if (current === undefined || current.status !== 'IN_FLIGHT' || current.resolve_at === null) {

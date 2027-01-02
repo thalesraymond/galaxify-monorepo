@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiTransport } from '@/api/transport'
+import { shipQueryKey } from '@/features/ship'
 import {
   createActiveExpedition,
   createFundingPendingExpedition,
@@ -264,5 +265,80 @@ describe('Current Expedition reads', () => {
 
     await advance(10_000)
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('classifies defensive FUNDING_REJECTED from /expeditions/current as rejected', async () => {
+    vi.useFakeTimers()
+    const pending = createFundingPendingExpedition()
+    const rejected = createFundingRejectedExpedition(pending.id)
+    const fetch = vi.fn<typeof globalThis.fetch>((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.endsWith('/expeditions/current')) {
+        return Promise.resolve(Response.json(rejected))
+      }
+      return Promise.resolve(
+        Response.json({ error: { code: 'NOT_FOUND', message: 'nope' } }, { status: 404 }),
+      )
+    })
+    const { result } = renderCurrentExpedition('live-overview', fetch, {
+      kind: 'current',
+      expedition: pending,
+    })
+
+    await advance(2_100)
+    expect(result.current.data).toEqual({ kind: 'none' })
+    expect(getExpeditionFundingExpectations().get(pending.id)?.outcome).toEqual({
+      kind: 'rejected',
+      expedition: rejected,
+    })
+  })
+
+  it('resolves an external FUNDING_PENDING -> 404 refetch in summary mode and refreshes Ship', async () => {
+    const pending = createFundingPendingExpedition()
+    const rejected = createFundingRejectedExpedition(pending.id)
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: 0, staleTime: Infinity } },
+    })
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    queryClient.setQueryData(currentExpeditionQueryKey, { kind: 'current', expedition: pending })
+    const fetch = vi.fn<typeof globalThis.fetch>((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.endsWith('/expeditions/current')) {
+        return Promise.resolve(
+          Response.json(
+            { error: { code: 'EXPEDITION_NOT_FOUND', message: 'No active Expedition.' } },
+            { status: 404 },
+          ),
+        )
+      }
+      if (url.endsWith(`/expeditions/${pending.id}`)) {
+        return Promise.resolve(Response.json(rejected))
+      }
+      return Promise.resolve(
+        Response.json({ error: { code: 'NOT_FOUND', message: 'nope' } }, { status: 404 }),
+      )
+    })
+    const transport = new ApiTransport({ fetch })
+    const { result } = renderHook(() => useCurrentExpedition('summary'), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <TransportProvider transport={transport}>
+          <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        </TransportProvider>
+      ),
+    })
+
+    // Trigger an external refetch (outside the 2s poll) that receives 404.
+    await act(async () => {
+      await result.current.refetch()
+    })
+
+    await waitFor(() => {
+      expect(getExpeditionFundingExpectations().get(pending.id)?.outcome).toEqual({
+        kind: 'rejected',
+        expedition: rejected,
+      })
+    })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: shipQueryKey })
+    expect(downstreamObservationPhase(launchDeductionKey(pending.id))).toBe('idle')
   })
 })
