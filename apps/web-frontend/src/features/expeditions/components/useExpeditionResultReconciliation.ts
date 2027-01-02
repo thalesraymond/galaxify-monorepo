@@ -31,7 +31,9 @@ export function expeditionResultObservationKey(expeditionId: string): string {
  */
 export function isExpeditionResultMissing(expedition: Expedition | undefined): boolean {
   return (
-    expedition !== undefined && expedition.status !== 'IN_FLIGHT' && expedition.result === undefined
+    expedition !== undefined &&
+    (expedition.status === 'RESOLVED' || expedition.status === 'FAILED') &&
+    expedition.result === undefined
   )
 }
 

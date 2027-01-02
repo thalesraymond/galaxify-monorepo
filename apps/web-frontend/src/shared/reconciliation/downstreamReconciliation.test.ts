@@ -861,4 +861,56 @@ describe('DownstreamReconciliation deepened capabilities', () => {
       store.dispose()
     }
   })
+
+  it('supports custom active-time marksMs with deferInitialRead and immediate retry', async () => {
+    const testEnv = createTestReconciliationEnvironment()
+    const store = new DownstreamReconciliation(testEnv.env)
+    const calls: number[] = []
+    let satisfied = false
+
+    try {
+      const unsubscribe = store.subscribe('expedition:f1:funding', vi.fn())
+      store.register({
+        key: 'expedition:f1:funding',
+        marksMs: [0, 2_000, 4_000, 6_000],
+        deferInitialRead: true,
+        read: () => {
+          calls.push(testEnv.env.now())
+          return Promise.resolve(satisfied)
+        },
+        isSatisfied: (ok) => ok,
+      })
+
+      // Deferred initial read skips mark 0; first poll fires at 2s active time.
+      await testEnv.advance(1_900)
+      expect(calls).toEqual([])
+      await testEnv.advance(100)
+      expect(calls).toEqual([2_000])
+
+      // Pausing availability halts the custom schedule without advancing budget.
+      testEnv.setAvailable(false)
+      await testEnv.advance(10_000)
+      expect(calls).toEqual([2_000])
+      expect(store.getPhase('expedition:f1:funding')).toBe('updating')
+
+      // Resuming finishes the remaining marks and expires to delayed.
+      testEnv.setAvailable(true)
+      await testEnv.advance(2_000)
+      expect(calls).toHaveLength(2)
+      await testEnv.advance(2_000)
+      expect(calls).toHaveLength(3)
+      expect(store.getPhase('expedition:f1:funding')).toBe('delayed')
+
+      // Player-initiated retry runs mark 0 immediately and settles when satisfied.
+      satisfied = true
+      store.retry('expedition:f1:funding')
+      await testEnv.advance(0)
+      expect(calls).toHaveLength(4)
+      expect(store.getPhase('expedition:f1:funding')).toBe('idle')
+
+      unsubscribe()
+    } finally {
+      store.dispose()
+    }
+  })
 })

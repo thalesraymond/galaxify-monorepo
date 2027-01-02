@@ -289,6 +289,19 @@ describe('Dashboard page', () => {
     expect(screen.getByText(/Success chance/)).toBeInTheDocument()
   })
 
+  it('shows Funding pending… with a link to /expeditions when Expedition funding is pending', async () => {
+    await renderDashboard('funding_pending')
+
+    const panel = await screen.findByRole('region', { name: 'Expedition funding pending' })
+    expect(within(panel).getByText('Funding pending…')).toBeInTheDocument()
+    expect(within(panel).getByRole('link', { name: 'View Expedition' })).toHaveAttribute(
+      'href',
+      '/expeditions',
+    )
+    expect(within(panel).queryByText(/Time remaining:/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Launch an Expedition' })).not.toBeInTheDocument()
+  })
+
   it('links a resolved Expedition to its detail and keeps a stale notice on refresh failure', async () => {
     const resolvedId = FIXED_EXPEDITION_IDS.resolvedSuccess
     let currentCalls = 0

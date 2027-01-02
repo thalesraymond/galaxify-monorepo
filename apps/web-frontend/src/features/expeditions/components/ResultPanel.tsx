@@ -193,10 +193,14 @@ function ResultPending({
 }
 
 export function ExpeditionTimeline({ expedition }: { expedition: Expedition }) {
+  const startLabel =
+    expedition.status === 'FUNDING_PENDING' || expedition.status === 'FUNDING_REJECTED'
+      ? 'Requested'
+      : 'Launched'
   return (
     <ol className={styles.timeline}>
       <li>
-        <span className={styles.timelineLabel}>Launched</span>
+        <span className={styles.timelineLabel}>{startLabel}</span>
         <time dateTime={expedition.created_at}>{formatAbsoluteTime(expedition.created_at)}</time>
       </li>
       {expedition.resolved_at !== undefined ? (

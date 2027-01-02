@@ -30,6 +30,7 @@ import {
   createActiveExpedition,
   createDamagedShip,
   createEstablishedDailies,
+  createFundingPendingExpedition,
   createHealthyShip,
   createPlayer,
   createResolvedDailyHistory,
@@ -114,7 +115,8 @@ type ScenarioDefinition = {
   readonly provisioning: boolean
   readonly ship: 'healthy' | 'damaged' | 'missing'
   readonly dailies: 'established' | 'none'
-  readonly currentExpedition: 'none' | 'active'
+  readonly currentExpedition: 'none' | 'active' | 'funding-pending'
+  readonly fundingLifecycle: 'immediate-in-flight' | 'pending' | 'approved' | 'rejected' | 'delayed'
   readonly history: boolean
   readonly expiredSession: boolean
   readonly outage: boolean
@@ -144,6 +146,25 @@ const SCENARIO_DEFINITIONS: Readonly<Record<MockScenarioName, ScenarioDefinition
     propagationWindowMs: STALE_PROPAGATION_WINDOW_MS,
     permanentlyStaleReconciliation: true,
   }),
+  funding_pending: definition({
+    currentExpedition: 'funding-pending',
+    fundingLifecycle: 'pending',
+  }),
+  funding_approved: definition({
+    currentExpedition: 'none',
+    fundingLifecycle: 'approved',
+    propagationWindowMs: PROPAGATION_WINDOW_MS,
+  }),
+  funding_rejected: definition({
+    currentExpedition: 'none',
+    fundingLifecycle: 'rejected',
+    propagationWindowMs: PROPAGATION_WINDOW_MS,
+  }),
+  funding_delayed: definition({
+    currentExpedition: 'none',
+    fundingLifecycle: 'delayed',
+    propagationWindowMs: STALE_PROPAGATION_WINDOW_MS,
+  }),
 }
 
 function definition(overrides: Partial<ScenarioDefinition>): ScenarioDefinition {
@@ -153,6 +174,7 @@ function definition(overrides: Partial<ScenarioDefinition>): ScenarioDefinition 
     ship: 'healthy',
     dailies: 'established',
     currentExpedition: 'none',
+    fundingLifecycle: 'immediate-in-flight',
     history: true,
     expiredSession: false,
     outage: false,
@@ -680,19 +702,28 @@ export class MockBackend {
       )
     }
     const { successChance } = computeExpeditionFormulas(materialsInvested, ship.hull_health)
+    const asyncFunding = this.definition.fundingLifecycle !== 'immediate-in-flight'
     const expedition: Expedition = {
       id: fixedUuid(7, this.state.expeditions.length + 1),
       user_id: FIXED_USER_ID,
       materials_invested: materialsInvested,
       success_chance: successChance,
-      resolve_at: new Date(this.scheduler.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-      status: 'IN_FLIGHT',
+      resolve_at: asyncFunding
+        ? null
+        : new Date(this.scheduler.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      status: asyncFunding ? 'FUNDING_PENDING' : 'IN_FLIGHT',
       created_at: new Date(this.scheduler.now()).toISOString(),
     }
     this.state.expeditions = [expedition, ...this.state.expeditions]
     this.state.currentExpeditionId = expedition.id
-    this.state.mutations.expeditionLaunchedAt = this.scheduler.now()
-    this.state.mutations.expeditionDeduction = expedition.materials_invested
+    if (asyncFunding) {
+      this.state.mutations.expeditionFundingId = expedition.id
+      this.state.mutations.expeditionFundingRequestedAt = this.scheduler.now()
+      this.state.mutations.expeditionFundingMaterials = expedition.materials_invested
+    } else {
+      this.state.mutations.expeditionLaunchedAt = this.scheduler.now()
+      this.state.mutations.expeditionDeduction = expedition.materials_invested
+    }
     this.persist()
     return expedition
   }
@@ -773,6 +804,13 @@ export class MockBackend {
       const active = createActiveExpedition()
       state.expeditions = [active, ...state.expeditions]
       state.currentExpeditionId = active.id
+    } else if (definitionForScenario.currentExpedition === 'funding-pending') {
+      const pending = createFundingPendingExpedition()
+      state.expeditions = [pending, ...state.expeditions]
+      state.currentExpeditionId = pending.id
+      state.mutations.expeditionFundingId = pending.id
+      state.mutations.expeditionFundingRequestedAt = now
+      state.mutations.expeditionFundingMaterials = pending.materials_invested
     }
     return state
   }
@@ -908,7 +946,8 @@ export class MockBackend {
     }
     return this.state.expeditions.find(
       (expedition) =>
-        expedition.id === this.state.currentExpeditionId && expedition.status === 'IN_FLIGHT',
+        expedition.id === this.state.currentExpeditionId &&
+        (expedition.status === 'IN_FLIGHT' || expedition.status === 'FUNDING_PENDING'),
     )
   }
 
@@ -925,6 +964,7 @@ export class MockBackend {
     if (ship === null) {
       return
     }
+    this.materializePendingFunding(ship, window)
     this.resolveCurrentExpeditionIfDue()
     if (
       mutations.dailyCompletedAt !== null &&
@@ -964,9 +1004,53 @@ export class MockBackend {
    * becomes a typed `none`; the Ship reward lands through the configured
    * propagation window via `mutations.expeditionResolvedAt`/`expeditionReward`.
    */
+  private materializePendingFunding(ship: Ship, window: number): void {
+    const { mutations } = this.state
+    if (
+      mutations.expeditionFundingId === null ||
+      mutations.expeditionFundingRequestedAt === null ||
+      this.definition.fundingLifecycle === 'pending' ||
+      this.definition.fundingLifecycle === 'immediate-in-flight'
+    ) {
+      return
+    }
+    if (this.scheduler.now() - mutations.expeditionFundingRequestedAt < window) {
+      return
+    }
+    const expedition = this.state.expeditions.find(
+      (candidate) => candidate.id === mutations.expeditionFundingId,
+    )
+    const materials = mutations.expeditionFundingMaterials
+    mutations.expeditionFundingId = null
+    mutations.expeditionFundingRequestedAt = null
+    mutations.expeditionFundingMaterials = 0
+    if (expedition === undefined || expedition.status !== 'FUNDING_PENDING') {
+      this.persist()
+      return
+    }
+    const shouldReject =
+      this.definition.fundingLifecycle === 'rejected' || ship.materials_balance < materials
+    if (shouldReject) {
+      expedition.status = 'FUNDING_REJECTED'
+      expedition.resolve_at = null
+      if (this.state.currentExpeditionId === expedition.id) {
+        this.state.currentExpeditionId = null
+      }
+      this.persist()
+      return
+    }
+    // Authoritative Ship debit + IN_FLIGHT transition anchored at confirmation time (ADR-0017).
+    ship.materials_balance -= materials
+    const { successChance } = computeExpeditionFormulas(materials, ship.hull_health)
+    expedition.status = 'IN_FLIGHT'
+    expedition.success_chance = successChance
+    expedition.resolve_at = new Date(this.scheduler.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+    this.persist()
+  }
+
   private resolveCurrentExpeditionIfDue(): void {
     const current = this.findCurrentExpedition()
-    if (current === undefined || current.resolve_at === null) {
+    if (current === undefined || current.status !== 'IN_FLIGHT' || current.resolve_at === null) {
       return
     }
     const resolveAtMs = Date.parse(current.resolve_at)

@@ -9,6 +9,8 @@ import {
   FIXED_MOCK_EPOCH_MS,
   ManualMockScheduler,
   createActiveExpedition,
+  createFundingPendingExpedition,
+  createFundingRejectedExpedition,
   createMockTestServer,
   createResolvedExpedition,
   fixedUuid,
@@ -351,6 +353,65 @@ describe('Expedition detail', () => {
       'the refresh to recover',
     )
     expect(screen.getByText('Expedition in flight')).toBeInTheDocument()
+  })
+
+  it('renders FUNDING_REJECTED cleanly with null resolve_at and no countdown or celebration', async () => {
+    const rejected = createFundingRejectedExpedition()
+    server.server.use(
+      http.get(`/api/expedition/expeditions/${rejected.id}`, () => HttpResponse.json(rejected)),
+    )
+    await renderDetail(rejected.id)
+
+    const panel = await screen.findByRole('region', { name: 'Expedition funding rejected' })
+    expect(panel.className).not.toMatch(/celebrate/)
+    expect(within(panel).getByText('Funding rejected')).toBeInTheDocument()
+    expect(
+      within(panel).getByText(/No materials were deducted and no cooldown applies/),
+    ).toBeInTheDocument()
+    expect(within(panel).getByText('Requested')).toBeInTheDocument()
+    expect(within(panel).queryByText(/Time remaining:/)).not.toBeInTheDocument()
+    expect(within(panel).queryByText(/Confirming your result/)).not.toBeInTheDocument()
+    expect(within(panel).getByRole('link', { name: 'Plan a new Expedition' })).toHaveAttribute(
+      'href',
+      '/expeditions',
+    )
+  })
+
+  it('renders FUNDING_PENDING on detail without countdown and transitions to FUNDING_REJECTED', async () => {
+    const pending = createFundingPendingExpedition()
+    const rejected = createFundingRejectedExpedition(pending.id)
+    let isRejected = false
+    server.server.use(
+      http.get('/api/expedition/expeditions/current', () =>
+        isRejected
+          ? HttpResponse.json(
+              { error: { code: 'EXPEDITION_NOT_FOUND', message: 'No active Expedition.' } },
+              { status: 404 },
+            )
+          : HttpResponse.json(pending),
+      ),
+      http.get(`/api/expedition/expeditions/${pending.id}`, () =>
+        HttpResponse.json(isRejected ? rejected : pending),
+      ),
+    )
+    await renderDetailFake(pending.id)
+
+    await advanceUntil(
+      () => screen.queryByRole('heading', { name: 'Expedition funding pending' }) !== null,
+      'the pending detail panel',
+    )
+    expect(screen.getByText('Funding pending…')).toBeInTheDocument()
+    expect(screen.queryByText(/Time remaining:/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Confirming your result/)).not.toBeInTheDocument()
+
+    isRejected = true
+    await advanceFakeTime(2_100)
+    await advanceUntil(
+      () => screen.queryByRole('heading', { name: 'Expedition funding rejected' }) !== null,
+      'the rejected detail panel',
+    )
+    const panel = screen.getByRole('region', { name: 'Expedition funding rejected' })
+    expect(panel.className).not.toMatch(/celebrate/)
   })
 })
 

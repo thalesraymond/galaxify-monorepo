@@ -65,7 +65,7 @@ function auth(token: string): RequestInit {
 }
 
 describe('named mock scenarios', () => {
-  it('registers all ten named scenarios with established-player as the default', () => {
+  it('registers all fourteen named scenarios with established-player as the default', () => {
     expect(mockScenarioNames).toEqual([
       'anonymous',
       'provisioning',
@@ -77,6 +77,10 @@ describe('named mock scenarios', () => {
       'expired-session',
       'service-outage',
       'delayed-propagation',
+      'funding_pending',
+      'funding_approved',
+      'funding_rejected',
+      'funding_delayed',
     ])
     expect(parseMockScenario(undefined)).toBe('established-player')
     expect(parseMockScenario('')).toBe('established-player')
@@ -466,5 +470,146 @@ describe('mock backend and strict MSW handlers', () => {
     expect(reloaded.load()).toBeUndefined()
     store.dispose()
     reloaded.dispose()
+  })
+
+  it('serves funding_pending as an active FUNDING_PENDING expedition with null resolve_at', async () => {
+    const scheduler = new ManualMockScheduler(FIXED_MOCK_EPOCH_MS)
+    await withMockServer({ scenario: 'funding_pending', scheduler }, async () => {
+      const session = await login()
+      const current = await fetch(
+        `${BASE}/api/expedition/expeditions/current`,
+        auth(session.access_token),
+      )
+      expect(current.status).toBe(200)
+      const body = (await readJson(current)) as { status: string; resolve_at: string | null }
+      expect(body.status).toBe('FUNDING_PENDING')
+      expect(body.resolve_at).toBeNull()
+
+      // Stays FUNDING_PENDING across clock advancement and blocks duplicate launches.
+      scheduler.advance(60_000)
+      const stillPending = await fetch(
+        `${BASE}/api/expedition/expeditions/current`,
+        auth(session.access_token),
+      )
+      expect(((await readJson(stillPending)) as { status: string }).status).toBe('FUNDING_PENDING')
+
+      const conflict = await fetch(
+        `${BASE}/api/expedition/expeditions/launch`,
+        jsonRequest({ materials_invested: 40 }, session.access_token),
+      )
+      expect(conflict.status).toBe(409)
+      expect(((await readJson(conflict)) as { error: { code: string } }).error.code).toBe(
+        'EXPEDITION_ALREADY_ACTIVE',
+      )
+    })
+  })
+
+  it('transitions funding_approved from FUNDING_PENDING to IN_FLIGHT with Ship debit', async () => {
+    const scheduler = new ManualMockScheduler(FIXED_MOCK_EPOCH_MS)
+    await withMockServer({ scenario: 'funding_approved', scheduler }, async () => {
+      const session = await login()
+      const launch = await fetch(
+        `${BASE}/api/expedition/expeditions/launch`,
+        jsonRequest({ materials_invested: 40 }, session.access_token),
+      )
+      expect(launch.status).toBe(201)
+      const created = (await readJson(launch)) as {
+        id: string
+        status: string
+        resolve_at: string | null
+      }
+      expect(created.status).toBe('FUNDING_PENDING')
+      expect(created.resolve_at).toBeNull()
+
+      // Ship is not debited while FUNDING_PENDING.
+      const shipBefore = await fetch(`${BASE}/api/ship/ships/me`, auth(session.access_token))
+      expect(
+        ((await readJson(shipBefore)) as { materials_balance: number }).materials_balance,
+      ).toBe(250)
+
+      scheduler.advance(2_000)
+      const current = await fetch(
+        `${BASE}/api/expedition/expeditions/current`,
+        auth(session.access_token),
+      )
+      expect(current.status).toBe(200)
+      const confirmed = (await readJson(current)) as {
+        id: string
+        status: string
+        resolve_at: string | null
+      }
+      expect(confirmed.id).toBe(created.id)
+      expect(confirmed.status).toBe('IN_FLIGHT')
+      expect(confirmed.resolve_at).not.toBeNull()
+
+      const shipAfter = await fetch(`${BASE}/api/ship/ships/me`, auth(session.access_token))
+      expect(((await readJson(shipAfter)) as { materials_balance: number }).materials_balance).toBe(
+        210,
+      )
+    })
+  })
+
+  it('transitions funding_rejected to FUNDING_REJECTED, clears current, and leaves Ship unchanged', async () => {
+    const scheduler = new ManualMockScheduler(FIXED_MOCK_EPOCH_MS)
+    await withMockServer({ scenario: 'funding_rejected', scheduler }, async () => {
+      const session = await login()
+      const launch = await fetch(
+        `${BASE}/api/expedition/expeditions/launch`,
+        jsonRequest({ materials_invested: 40 }, session.access_token),
+      )
+      expect(launch.status).toBe(201)
+      const created = (await readJson(launch)) as { id: string; status: string }
+      expect(created.status).toBe('FUNDING_PENDING')
+
+      scheduler.advance(2_000)
+      const current = await fetch(
+        `${BASE}/api/expedition/expeditions/current`,
+        auth(session.access_token),
+      )
+      expect(current.status).toBe(404)
+
+      const detail = await fetch(
+        `${BASE}/api/expedition/expeditions/${created.id}`,
+        auth(session.access_token),
+      )
+      expect(detail.status).toBe(200)
+      const rejected = (await readJson(detail)) as {
+        status: string
+        resolve_at: string | null
+      }
+      expect(rejected.status).toBe('FUNDING_REJECTED')
+      expect(rejected.resolve_at).toBeNull()
+
+      const shipAfter = await fetch(`${BASE}/api/ship/ships/me`, auth(session.access_token))
+      expect(((await readJson(shipAfter)) as { materials_balance: number }).materials_balance).toBe(
+        250,
+      )
+    })
+  })
+
+  it('holds funding_delayed in FUNDING_PENDING past the 30s budget before confirming', async () => {
+    const scheduler = new ManualMockScheduler(FIXED_MOCK_EPOCH_MS)
+    await withMockServer({ scenario: 'funding_delayed', scheduler }, async () => {
+      const session = await login()
+      const launch = await fetch(
+        `${BASE}/api/expedition/expeditions/launch`,
+        jsonRequest({ materials_invested: 40 }, session.access_token),
+      )
+      expect(launch.status).toBe(201)
+
+      scheduler.advance(35_000)
+      const stillPending = await fetch(
+        `${BASE}/api/expedition/expeditions/current`,
+        auth(session.access_token),
+      )
+      expect(((await readJson(stillPending)) as { status: string }).status).toBe('FUNDING_PENDING')
+
+      scheduler.advance(5 * 60 * 1000)
+      const confirmed = await fetch(
+        `${BASE}/api/expedition/expeditions/current`,
+        auth(session.access_token),
+      )
+      expect(((await readJson(confirmed)) as { status: string }).status).toBe('IN_FLIGHT')
+    })
   })
 })

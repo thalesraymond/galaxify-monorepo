@@ -12,6 +12,8 @@ import type { Expedition } from '../api/expeditionApi'
 import { expeditionDetailQueryKeyFor, getExpeditionById } from '../api/expeditionApi'
 import { ExpeditionNotFound } from '../components/ExpeditionNotFound'
 import { ExpeditionProgress } from '../components/ExpeditionProgress'
+import { FundingPendingPanel } from '../components/FundingPendingPanel'
+import { FundingRejectedPanel } from '../components/FundingRejectedPanel'
 import { boundedResolvePollMs } from '../components/polling'
 import { PreparingPanel, ResultPanel } from '../components/ResultPanel'
 import { StaleNotice } from '../components/StaleNotice'
@@ -38,7 +40,11 @@ function useNewlyObservedResolution(expedition: Expedition | undefined): boolean
   useEffect(() => {
     const prev = prevStatusRef.current
     prevStatusRef.current = expedition?.status
-    if (expedition !== undefined && prev === 'IN_FLIGHT' && expedition.status !== 'IN_FLIGHT') {
+    if (
+      expedition !== undefined &&
+      prev === 'IN_FLIGHT' &&
+      (expedition.status === 'RESOLVED' || expedition.status === 'FAILED')
+    ) {
       setNewlyObserved(true)
     }
   }, [expedition])
@@ -114,7 +120,11 @@ function ExpeditionDetail({ expeditionId }: { expeditionId: string }) {
           }}
         />
       ) : null}
-      {expedition.status === 'IN_FLIGHT' ? (
+      {expedition.status === 'FUNDING_PENDING' ? (
+        <FundingPendingPanel expedition={expedition} variant="detail" />
+      ) : expedition.status === 'FUNDING_REJECTED' ? (
+        <FundingRejectedPanel expedition={expedition} variant="detail" />
+      ) : expedition.status === 'IN_FLIGHT' ? (
         <ExpeditionProgress expedition={expedition} showLinks={false} />
       ) : (
         <ResultPanel expeditionId={expeditionId} celebrate={newlyObserved} />

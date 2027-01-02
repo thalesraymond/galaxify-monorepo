@@ -153,9 +153,19 @@ round's identity, baseline, and expectation.
   failed fresh Ship read is not agreement. Repair compares current facts and
   needs no pre-repair baseline; if the repaired Ship response is discarded, no
   readiness round starts.
-- Expedition launch confirms the Expedition, then reconciles Ship deduction
-  against the confirmed Ship balance held before submission. Without that
-  baseline fresh facts are published but cannot confirm the deduction.
+- Expedition launch accepts the request in `FUNDING_PENDING` (`resolve_at: null`)
+  without crediting or asserting a premature Ship deduction. While visible and
+  online, the frontend polls `GET /expeditions/current` on a bounded 2-second
+  schedule up to a 30-second active-time budget (pausing when hidden, offline,
+  or unobserved) and falls back to `Update delayed` with a manual `Check status`
+  control without ever auto-replaying `POST /expeditions/launch`. Once funding
+  is confirmed (`IN_FLIGHT`), the frontend refreshes authoritative Ship state
+  and reconciles the deduction against the confirmed Ship balance held before
+  submission. When `GET /expeditions/current` transitions from `FUNDING_PENDING`
+  to `404` (`none`), the frontend inspects `GET /expeditions/{id}`: a terminal
+  `FUNDING_REJECTED` record surfaces an inline recovery notice, refreshes
+  authoritative Ship state without expecting a debit, and returns to an
+  explicit Player-initiated launch form.
 - Expedition resolution confirms its result, then reconciles Ship reward
   against a confirmed Ship snapshot whose `updated_at` predates the result's
   `created_at`. Without that evidence fresh Ship facts are published but do
@@ -303,8 +313,8 @@ Render this fixed priority:
    and edit/delete access.
 2. **Ship** shows hull gauge/number, materials, secondary level metadata,
    updating/stale status, and direct eligible Repair.
-3. **Expedition** shows active progress or a route to launch, never the full
-   investment form.
+3. **Expedition** shows funding-pending status (linking to `/expeditions`),
+   active progress, or a route to launch, never the full investment form.
 4. An inline trace may connect Dailies → Ship → Expeditions.
 
 An empty Daily day remains first and offers Create Daily. Provisioning and
@@ -362,6 +372,17 @@ shortcuts, exact balance, live quote, projected balance, whole-percent success
 chance, eligibility/blocker, cooldown where relevant, and estimated resolve
 window. Launch is one explicit action and always revalidates authoritative state.
 
+When funding is pending (`FUNDING_PENDING`, `resolve_at: null`), hide the
+launch form and show a distinct funding-pending state with investment,
+provisional success chance, request time, and detail/history links — never a
+flight countdown. Poll on the bounded visibility-aware 2s / 30s active-time
+schedule and surface `Update delayed` with a manual `Check status` control on
+budget expiry. When a live transition resolves to `FUNDING_REJECTED`, render an
+inline recovery notice explaining that no materials were deducted and no
+cooldown applies, refresh authoritative Ship balance, and restore the launch
+form for Player-initiated retry; after a full page reload, render the launch
+form normally while keeping `FUNDING_REJECTED` visible in History and Detail.
+
 When in flight, prioritize accessible remaining time and absolute local resolve
 time, then investment, success chance, launch time, status, and detail/history
 links. Do not announce countdown ticks. At resolution, use bounded reconciliation
@@ -373,12 +394,16 @@ automatically replayed.
 ### 5.7 Expedition history and detail
 
 History uses explicit Load more with the existing limit/offset contract and
-preserves loaded state across detail navigation. Rows show outcome/status,
-investment, chance, launch/resolution times, and typed material reward.
+preserves loaded state across detail navigation. Rows show outcome/status
+(including `Funding pending` and `Funding rejected` with null `resolve_at`),
+investment, chance, request/launch/resolution times, and typed material reward.
 
-Detail uses one mission-facts/timeline layout. Countdown dominates in flight;
-Success/Failure and typed reward dominate after resolution. Celebrate only a
-newly observed result, not revisits.
+Detail uses one mission-facts/timeline layout. Funding pending shows the
+bounded funding confirmation state without a countdown; funding rejected shows
+the terminal rejection facts and recovery links without a countdown or
+celebration; countdown dominates in flight; Success/Failure and typed reward
+dominate after resolution. Celebrate only a newly observed flight result, not
+revisits or rejections.
 
 ### 5.8 Profile and account actions
 
